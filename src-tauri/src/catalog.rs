@@ -369,6 +369,7 @@ fn build_mimxrt1062() -> DeviceDefinition {
         internal_mcu: None,
         variants: vec![],
         coverage: DeviceCoverage {
+            clock_model: ClockModel::Generic,
             package: CoverageLevel::Full,
             pins: CoverageLevel::Full,
             conflict_rules: CoverageLevel::Full,
@@ -685,6 +686,7 @@ fn build_ch32v307() -> DeviceDefinition {
         internal_mcu: None,
         variants: vec![],
         coverage: DeviceCoverage {
+            clock_model: ClockModel::Generic,
             package: CoverageLevel::Full,
             pins: CoverageLevel::Full,
             conflict_rules: CoverageLevel::Full,
@@ -903,6 +905,7 @@ fn build_stm32h743() -> DeviceDefinition {
         internal_mcu: None,
         variants: vec![],
         coverage: DeviceCoverage {
+            clock_model: ClockModel::Generic,
             package: CoverageLevel::Full,
             pins: CoverageLevel::Full,
             conflict_rules: CoverageLevel::Full,
@@ -1169,6 +1172,7 @@ fn build_stm32f103() -> DeviceDefinition {
         internal_mcu: None,
         variants: vec![],
         coverage: DeviceCoverage {
+            clock_model: ClockModel::Generic,
             package: CoverageLevel::Full,
             pins: CoverageLevel::Full,
             conflict_rules: CoverageLevel::Full,
@@ -1290,6 +1294,7 @@ fn build_ch32x035() -> DeviceDefinition {
         internal_mcu: None,
         variants: vec![],
         coverage: DeviceCoverage {
+            clock_model: ClockModel::Generic,
             package: CoverageLevel::Full,
             pins: CoverageLevel::Full,
             conflict_rules: CoverageLevel::Full,
@@ -1539,6 +1544,7 @@ fn build_esp32_s3_wroom1() -> DeviceDefinition {
         internal_mcu: Some("ESP32-S3 (QFN-56)".into()),
         variants,
         coverage: DeviceCoverage {
+            clock_model: ClockModel::Generic,
             package: CoverageLevel::Full,
             pins: CoverageLevel::Full,
             conflict_rules: CoverageLevel::Full,
@@ -1668,6 +1674,7 @@ fn build_esp32_c3_mini1() -> DeviceDefinition {
             },
         ],
         coverage: DeviceCoverage {
+            clock_model: ClockModel::Generic,
             package: CoverageLevel::Full,
             pins: CoverageLevel::Full,
             conflict_rules: CoverageLevel::Full,
@@ -1758,6 +1765,7 @@ fn build_rp2040() -> DeviceDefinition {
         internal_mcu: None,
         variants: vec![],
         coverage: DeviceCoverage {
+            clock_model: ClockModel::Generic,
             package: CoverageLevel::Full,
             pins: CoverageLevel::Full,
             conflict_rules: CoverageLevel::Full,
@@ -1854,6 +1862,7 @@ fn build_nrf52840() -> DeviceDefinition {
         internal_mcu: None,
         variants: vec![],
         coverage: DeviceCoverage {
+            clock_model: ClockModel::Generic,
             package: CoverageLevel::Partial,
             pins: CoverageLevel::Full,
             conflict_rules: CoverageLevel::Partial,

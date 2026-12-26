@@ -1,7 +1,11 @@
 use crate::models::*;
+mod wch_ble;
 
 pub fn default_clock_for_device(device: &DeviceDefinition) -> ClockConfig {
     if let Some(spec) = &device.clock_spec {
+        if device.coverage.clock_model == ClockModel::WchBle {
+            return wch_ble::reset();
+        }
         let mut cfg = ClockConfig {
             hse_enabled: false,
             hse_mhz: spec.hse_default_mhz,
@@ -64,6 +68,9 @@ pub fn evaluate_clock(device: &DeviceDefinition, project: &ProjectFile) -> Clock
         };
     };
 
+    if device.coverage.clock_model == ClockModel::WchBle {
+        return wch_ble::evaluate(device, spec, project);
+    }
     let cfg = &project.clock_config;
 
     // Check which peripherals in project require HSE
@@ -698,6 +705,12 @@ pub fn evaluate_clock(device: &DeviceDefinition, project: &ProjectFile) -> Clock
         },
     ];
 
+    // Keep physical pin conflicts independent of the generic frequency estimates.
+    for issue in &mut issues {
+        if issue.target_pin_id.is_none() {
+            issue.title = format!("通用试算 · {}", issue.title);
+        }
+    }
     ClockEvaluation {
         coverage: device.coverage.clock_tree.clone(),
         nodes,
@@ -723,6 +736,9 @@ pub fn solve_clock(
         };
     };
 
+    if device.coverage.clock_model == ClockModel::WchBle {
+        return wch_ble::solve(spec, current, require_usb_48mhz);
+    }
     let target = current.target_sysclk_mhz.min(spec.max_sysclk_mhz).max(1.0);
     let tol = current.target_tolerance_pct.max(0.1);
     let src_in = if current.pll_source == "HSE" && current.hse_enabled {
@@ -850,7 +866,7 @@ pub fn solve_clock(
             actual_usb_mhz: Some((usb * 100.0).round() / 100.0),
             changes,
             message: format!(
-                "已计算合法时钟方案：SYSCLK = {:.2} MHz，USB = {:.2} MHz",
+                "通用试算结果：SYSCLK = {:.2} MHz，PLLQ = {:.2} MHz",
                 sys, usb
             ),
         }

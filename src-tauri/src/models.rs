@@ -20,8 +20,18 @@ pub enum CoverageLevel {
     Missing,
 }
 
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ClockModel {
+    #[default]
+    Generic,
+    WchBle,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeviceCoverage {
+    #[serde(default)]
+    pub clock_model: ClockModel,
     pub package: CoverageLevel,
     pub pins: CoverageLevel,
     pub conflict_rules: CoverageLevel,
@@ -249,10 +259,10 @@ pub struct ClockConfig {
     #[serde(default = "default_lse_khz")]
     pub lse_khz: f64,
     pub pll_source: String,    // HSI | HSE
-    pub sysclk_source: String, // HSI | HSE | PLL
+    pub sysclk_source: String, // HSI | HSE | PLL | CK32K (WCH BLE)
     pub pllm: u32,
     pub plln: u32,
-    pub pllp: u32,
+    pub pllp: u32, // WCH BLE stores the HCLK divisor here (32 encodes register value 0).
     pub pllq: u32,
     pub ahb_div: u32,
     pub apb1_div: u32,

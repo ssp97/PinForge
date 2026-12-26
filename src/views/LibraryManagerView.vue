@@ -99,7 +99,7 @@
               <td><span class="badge" :class="'badge-' + dev.coverage.package">{{ COVERAGE_LABEL[dev.coverage.package] }}</span></td>
               <td><span class="badge" :class="'badge-' + dev.coverage.pins">{{ COVERAGE_LABEL[dev.coverage.pins] }}</span></td>
               <td><span class="badge" :class="'badge-' + dev.coverage.conflict_rules">{{ COVERAGE_LABEL[dev.coverage.conflict_rules] }}</span></td>
-              <td><span class="badge" :class="'badge-' + dev.coverage.clock_tree">{{ COVERAGE_LABEL[dev.coverage.clock_tree] }}</span></td>
+              <td><span class="badge" :class="'badge-' + (dev.coverage.clock_model === 'generic' && dev.coverage.clock_tree === 'full' ? 'partial' : dev.coverage.clock_tree)">{{ clockCoverageLabel(dev.coverage) }}</span></td>
               <td class="muted-cell">{{ dev.data_source }}</td>
             </tr>
           </tbody>
@@ -133,7 +133,7 @@ import { computed, ref, watch } from "vue";
 import { ArrowLeft } from "lucide-vue-next";
 import { useAppStore } from "@/stores/app";
 import type { DeviceCategory, DeviceDefinition, DeviceSummary } from "@/types/pinforge";
-import { COVERAGE_LABEL } from "@/utils/labels";
+import { clockCoverageLabel, COVERAGE_LABEL } from "@/utils/labels";
 
 const store = useAppStore();
 const query = ref("");

@@ -1,4 +1,4 @@
-import type { CoverageLevel, MatchStatus, Priority } from "@/types/pinforge";
+import type { DeviceCoverage, CoverageLevel, MatchStatus, Priority } from "@/types/pinforge";
 
 export const MATCH_STATUS_LABEL: Record<MatchStatus, string> = {
   full_match: "完全匹配",
@@ -84,4 +84,9 @@ export function pinCategoryColor(category: string): string {
     default:
       return "#94a3b8";
   }
+}
+
+export function clockCoverageLabel(coverage: DeviceCoverage) {
+  if (coverage.clock_tree !== "full") return COVERAGE_LABEL[coverage.clock_tree];
+  return coverage.clock_model === "wch_ble" ? "主时钟树" : "通用试算";
 }

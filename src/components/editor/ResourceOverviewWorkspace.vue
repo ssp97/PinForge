@@ -23,9 +23,9 @@
         <div class="kpi-val" style="font-size: 16px">
           <span
             class="badge"
-            :class="store.clockEval?.coverage === 'full' ? 'badge-ok' : 'badge-warning'"
+            :class="store.resolvedDevice?.coverage.clock_model === 'wch_ble' && !store.clockEval?.issues.length ? 'badge-ok' : 'badge-warning'"
           >
-            {{ store.clockEval?.coverage === "full" ? "时钟模型已覆盖" : "时钟尚未验证" }}
+            {{ store.resolvedDevice ? clockCoverageLabel(store.resolvedDevice.coverage) : "时钟尚未验证" }}
           </span>
         </div>
         <div class="kpi-foot mono">{{ store.fullPartNumber }}</div>
@@ -131,6 +131,7 @@
 </template>
 
 <script setup lang="ts">
+import { clockCoverageLabel } from "@/utils/labels";
 import { computed, reactive } from "vue";
 import { useAppStore } from "@/stores/app";
 

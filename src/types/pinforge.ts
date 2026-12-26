@@ -11,6 +11,7 @@ export type MatchStatus =
   | "unverified";
 
 export interface DeviceCoverage {
+  clock_model: "generic" | "wch_ble";
   package: CoverageLevel;
   pins: CoverageLevel;
   conflict_rules: CoverageLevel;

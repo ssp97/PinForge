@@ -34,7 +34,11 @@
             <Sparkles :size="13" />
             <span>Resolve Clock Issues / 自动求解</span>
           </button>
-          <label class="usb-chk">
+          <label v-if="!isWchBle && !isStm32" class="usb-chk">
+            <input v-model="expandGeneric" type="checkbox" />
+            <span>展开通用试算</span>
+          </label>
+          <label v-if="!isWchBle && (expanded || hasUsb)" class="usb-chk">
             <input v-model="solveRequireUsb" type="checkbox" />
             <span>约束 USB 48MHz</span>
           </label>
@@ -60,14 +64,20 @@
 
       <!-- Scrollable Schematic Viewport -->
       <div class="cmx-viewport">
+        <WchBleClockTree v-if="isWchBle" :zoom="zoom" :spec="device.clock_spec"
+          :cfg="cfg" :nodes="clockEval.nodes" :highlighted="highlightedSet"
+          @select="selectNode" @target="solveForTargetFreq" @lock="toggleClockLock('PLLP')" />
         <div
+          v-else
           class="cmx-sheet-scaler"
-          :style="{ width: `${1280 * zoom}px`, height: `${690 * zoom}px` }"
+          :style="{ width: `${sheetWidth * zoom}px`, height: `${sheetHeight * zoom}px` }"
         >
           <div
             class="cmx-sheet"
-            :style="{ transform: `scale(${zoom})`, transformOrigin: 'top left' }"
+            :style="{ transform: `scale(${zoom})`, transformOrigin: 'top left', width: sheetWidth + 'px', height: sheetHeight + 'px', overflow: 'hidden' }"
           >
+            <span v-if="!isStm32" class="model-note">通用试算 · 未核对 {{ device.part_number }} 的硬件时钟树</span>
+            <div :style="{ position: 'absolute', top: expanded ? '0' : '-160px' }">
             <!-- SVG Orthogonal Wires, Dividers, Arrowheads, and Trapezoid Mux Outlines -->
             <svg class="cmx-svg" width="1280" height="690" viewBox="0 0 1280 690">
               <defs>
@@ -85,6 +95,7 @@
               <!-- Left Input Rail Line (iconic CubeMX vertical rail) -->
               <line x1="126" y1="16" x2="126" y2="672" stroke="#94a3b8" stroke-width="1.2" />
 
+              <template v-if="expanded">
               <!-- ===== RTC & IWDG Upper Wires ===== -->
               <!-- HSE -> /32 -> RTC Mux -->
               <path d="M 116 254 L 180 254 L 180 42 L 222 42" fill="none" :stroke="wireColor('HSE', cfg.rtc_source === 'HSE_RTC' && cfg.hse_enabled)" :stroke-width="wireWidth('HSE', cfg.rtc_source === 'HSE_RTC' && cfg.hse_enabled)" />
@@ -96,6 +107,7 @@
               <path d="M 265 126 L 418 126" fill="none" :stroke="wireColor('LSI', true)" :stroke-width="wireWidth('LSI', true)" :marker-end="wireArrow('LSI', true)" />
               <!-- RTC Mux -> To RTC -->
               <path d="M 364 68 L 418 68" fill="none" :stroke="wireColor('RTC', true)" :stroke-width="wireWidth('RTC', true)" :marker-end="wireArrow('RTC', true)" />
+              </template>
 
               <!-- ===== PLL Source & Main PLL Chain ===== -->
               <!-- HSE -> PLL Mux -->
@@ -108,9 +120,11 @@
               <path d="M 436 274 L 468 274" fill="none" :stroke="wireColor('PLL_VCO', pllActive)" :stroke-width="wireWidth('PLL_VCO', pllActive)" :marker-end="wireArrow('PLL_VCO', pllActive)" />
               <!-- VCO -> /P -> SysMux -->
               <path d="M 526 274 L 588 274" fill="none" :stroke="wireColor('PLL_P', cfg.sysclk_source === 'PLL')" :stroke-width="wireWidth('PLL_P', cfg.sysclk_source === 'PLL')" :marker-end="wireArrow('PLL_P', cfg.sysclk_source === 'PLL')" />
+              <template v-if="expanded">
               <!-- VCO -> /Q -> USB 48MHz -->
               <path d="M 452 274 L 452 382 L 468 382" fill="none" :stroke="wireColor('PERIPH_USB', pllActive)" :stroke-width="wireWidth('PERIPH_USB', pllActive)" :marker-end="wireArrow('PERIPH_USB', pllActive)" />
               <path d="M 526 382 L 584 382" fill="none" :stroke="wireColor('PERIPH_USB', pllActive)" :stroke-width="wireWidth('PERIPH_USB', pllActive)" :marker-end="wireArrow('PERIPH_USB', pllActive)" />
+              </template>
 
               <!-- Direct HSE & HSI bypass wires to System Clock Mux -->
               <path d="M 180 254 L 180 202 L 560 202 L 560 242 L 588 242" fill="none" :stroke="wireColor('HSE', cfg.sysclk_source === 'HSE' && cfg.hse_enabled)" :stroke-width="wireWidth('HSE', cfg.sysclk_source === 'HSE' && cfg.hse_enabled)" :marker-end="wireArrow('HSE', cfg.sysclk_source === 'HSE' && cfg.hse_enabled)" />
@@ -118,6 +132,7 @@
 
               <!-- ===== System Clock Mux -> SYSCLK -> AHB Prescaler -> HCLK ===== -->
               <path d="M 626 274 L 664 274" fill="none" :stroke="wireColor('SYSCLK', true)" :stroke-width="wireWidth('SYSCLK', true)" :marker-end="wireArrow('SYSCLK', true)" />
+              <template v-if="expanded">
               <path d="M 744 274 L 774 274" fill="none" :stroke="wireColor('AHB', true)" :stroke-width="wireWidth('AHB', true)" :marker-end="wireArrow('AHB', true)" />
               <path d="M 836 274 L 864 274" fill="none" :stroke="wireColor('AHB', true)" :stroke-width="wireWidth('AHB', true)" :marker-end="wireArrow('AHB', true)" />
 
@@ -148,22 +163,28 @@
               <path d="M 692 574 L 752 574" fill="none" :stroke="wireColor('I2C1_CLK', true)" :stroke-width="wireWidth('I2C1_CLK', true)" :marker-end="wireArrow('I2C1_CLK', true)" />
               <!-- SPI/ETH output -->
               <path d="M 992 574 L 1058 574" fill="none" :stroke="wireColor('PERIPH_SPI_ETH', true)" :stroke-width="wireWidth('PERIPH_SPI_ETH', true)" :marker-end="wireArrow('PERIPH_SPI_ETH', true)" />
+              </template>
 
               <!-- ===== Trapezoid Mux Polygons (exact STM32CubeMX style) ===== -->
+              <template v-if="expanded">
               <!-- RTC Clock Mux -->
               <polygon points="330,24 364,36 364,100 330,112" fill="#e2e8f0" stroke="#64748b" stroke-width="1.3" />
+              </template>
               <!-- PLL Source Mux -->
               <polygon points="224,238 258,250 258,298 224,310" fill="#e2e8f0" stroke="#64748b" stroke-width="1.3" />
               <!-- System Clock Mux -->
               <polygon points="590,224 626,238 626,310 590,324" fill="#e2e8f0" stroke="#64748b" stroke-width="1.3" />
+              <template v-if="expanded">
               <!-- USART1 Clock Mux -->
               <polygon points="296,522 332,534 332,614 296,626" fill="#e2e8f0" stroke="#64748b" stroke-width="1.3" />
               <!-- I2C1 Clock Mux -->
               <polygon points="656,530 692,542 692,606 656,618" fill="#e2e8f0" stroke="#64748b" stroke-width="1.3" />
+              </template>
             </svg>
 
             <!-- ===== INTERACTIVE HTML OVERLAY NODES ===== -->
 
+            <template v-if="expanded">
             <!-- 1. LSE Oscillator -->
             <div class="n-lbl" style="left: 16px; top: 32px">Input frequency (LSE)</div>
             <div class="n-box-row" style="left: 16px; top: 52px">
@@ -194,6 +215,7 @@
               {{ device.clock_spec.lsi_khz }} kHz
             </div>
 
+            </template>
             <!-- 3. HSE Oscillator (Cross-page pin conflict check!) -->
             <div class="n-lbl" style="left: 16px; top: 218px">Input frequency (HSE)</div>
             <div class="n-box-row" style="left: 16px; top: 238px">
@@ -230,6 +252,7 @@
               {{ device.clock_spec.hsi_mhz }} MHz
             </div>
 
+            <template v-if="expanded">
             <!-- ===== RTC & IWDG Controls ===== -->
             <div class="cmx-prescaler-static mono" style="left: 222px; top: 29px">/ 32</div>
             <div class="n-lbl" style="left: 312px; top: 8px">RTC Clock Mux</div>
@@ -250,6 +273,7 @@
             </div>
             <div class="out-lbl" style="left: 504px; top: 119px">To IWDG (kHz)</div>
 
+            </template>
             <!-- ===== PLL Source Mux & PLLM / PLLN / PLLP / PLLQ ===== -->
             <div class="n-lbl" style="left: 206px; top: 220px">PLL Source Mux</div>
             <div class="mux-tag" style="left: 192px; top: 245px">HSE</div>
@@ -306,6 +330,7 @@
               </button>
             </div>
 
+            <template v-if="expanded">
             <!-- / Q -> USB 48MHz -->
             <div class="n-lbl" style="left: 472px; top: 352px">PLLQ</div>
             <div class="inline-ctrl" style="left: 468px; top: 368px">
@@ -327,6 +352,7 @@
               </div>
             </div>
 
+            </template>
             <!-- ===== System Clock Mux -> SYSCLK -> AHB Prescaler -> HCLK ===== -->
             <div class="n-lbl" style="left: 562px; top: 206px">System Clock Mux</div>
             <div class="mux-tag" style="left: 556px; top: 234px">HSE</div>
@@ -354,6 +380,7 @@
               {{ device.clock_spec.max_sysclk_mhz }} MHz max
             </div>
 
+            <template v-if="expanded">
             <!-- AHB Prescaler -->
             <div class="n-lbl" style="left: 770px; top: 242px">AHB Prescaler</div>
             <select
@@ -401,12 +428,12 @@
             <div class="cmx-out-box mono" :class="outBoxClass('SYSTICK')" style="left: 1072px; top: 124px" @click="selectNode('SYSTICK')">
               {{ nodeFreq('SYSTICK').toFixed(2) }}
             </div>
-            <div class="out-lbl" style="left: 1154px; top: 126px">To Cortex System<br />timer (MHz)</div>
+            <div class="out-lbl" style="left: 1154px; top: 126px">System timer (MHz)</div>
 
             <div class="cmx-out-box mono" :class="outBoxClass('AHB')" style="left: 1072px; top: 176px" @click="selectNode('AHB')">
               {{ nodeFreq('AHB').toFixed(2) }}
             </div>
-            <div class="out-lbl" style="left: 1154px; top: 183px">FCLK Cortex clock (MHz)</div>
+            <div class="out-lbl" style="left: 1154px; top: 183px">FCLK (MHz)</div>
 
             <!-- APB1 -->
             <div class="n-lbl" style="left: 988px; top: 242px">APB1 Prescaler</div>
@@ -422,7 +449,7 @@
               {{ nodeFreq('APB1').toFixed(2) }}
             </div>
             <div class="out-lbl" style="left: 1180px; top: 256px">
-              APB1 peripheral (MHz)
+              PCLK1 (MHz)
               <div class="n-max" :class="{ err: nodeStatus('APB1') === 'error' }" style="position: static">
                 {{ device.clock_spec.max_apb1_mhz }} MHz max
               </div>
@@ -450,7 +477,7 @@
               {{ nodeFreq('APB2').toFixed(2) }}
             </div>
             <div class="out-lbl" style="left: 1180px; top: 398px">
-              APB2 peripheral (MHz)
+              PCLK2 (MHz)
               <div class="n-max" :class="{ err: nodeStatus('APB2') === 'error' }" style="position: static">
                 {{ device.clock_spec.max_apb2_mhz }} MHz max
               </div>
@@ -499,6 +526,8 @@
               {{ nodeFreq('PERIPH_SPI_ETH').toFixed(2) }}
             </div>
             <div class="out-lbl" style="left: 1144px; top: 567px">To SPI / ETH (MHz)</div>
+            </template>
+            </div>
           </div>
         </div>
       </div>
@@ -576,7 +605,7 @@
     <div v-if="solveModal" class="modal-backdrop">
       <div class="modal-card" style="width: 500px">
         <div class="modal-header">
-          <h3>时钟树自动计算结果</h3>
+          <h3>{{ isWchBle ? "时钟树自动计算结果" : "通用时钟试算结果" }}</h3>
           <button class="btn-ghost btn-sm" @click="solveModal = null"><X :size="15" /></button>
         </div>
         <div class="modal-body">
@@ -601,6 +630,7 @@
 
 <script setup lang="ts">
 import { computed, ref } from "vue";
+import WchBleClockTree from "./WchBleClockTree.vue";
 import {
   AlertTriangle,
   Lock,
@@ -629,9 +659,18 @@ const device = computed(() => store.resolvedDevice as DeviceDefinition);
 const project = computed(() => store.project as ProjectFile);
 const cfg = computed(() => project.value.clock_config);
 const clockEval = computed(() => store.clockEval);
+const isWchBle = computed(() => device.value.coverage.clock_model === "wch_ble");
+const isStm32 = computed(() => (device.value.internal_mcu || device.value.part_number).startsWith("STM32"));
 
 const zoom = ref(1);
-const solveRequireUsb = ref(true);
+const expandGeneric = ref(false);
+const expanded = computed(() => isStm32.value || expandGeneric.value);
+const sheetWidth = computed(() => expanded.value ? 1280 : 800);
+const sheetHeight = computed(() => expanded.value ? 690 : 268);
+const hasUsb = computed(() => device.value.peripherals.some(p => p.peripheral_type.startsWith("USB")));
+const solveRequireUsb = ref(hasUsb.value);
+const requireUsb = computed(() => isWchBle.value
+  ? !!device.value.clock_spec?.usb_requires_48mhz : (expanded.value || hasUsb.value) && solveRequireUsb.value);
 const solveModal = ref<ClockSolveResult | null>(null);
 const hseConflictModal = ref<{
   conflicts: string[];
@@ -650,7 +689,7 @@ const pllmOptions = computed(() => {
   return list.sort((a, b) => a - b);
 });
 
-const pllActive = computed(() => cfg.value.sysclk_source === "PLL" || solveRequireUsb.value);
+const pllActive = computed(() => cfg.value.sysclk_source === "PLL" || requireUsb.value);
 const hasClockErrors = computed(() =>
   Boolean(clockEval.value?.issues.some((i) => i.severity === "error"))
 );
@@ -742,17 +781,17 @@ async function solveForTargetFreq(targetSysclk: number) {
   if (!Number.isFinite(targetSysclk) || targetSysclk <= 0) return;
   const spec = device.value.clock_spec;
   if (!spec) return;
-  const clamped = Math.min(targetSysclk, spec.max_sysclk_mhz);
+  const clamped = isWchBle.value ? targetSysclk : Math.min(targetSysclk, spec.max_sysclk_mhz);
   const probeProj: ProjectFile = JSON.parse(JSON.stringify(project.value));
   probeProj.clock_config.target_sysclk_mhz = clamped;
   try {
-    const res = await backend.autoSolveClock(probeProj, solveRequireUsb.value);
+    const res = await backend.autoSolveClock(probeProj, requireUsb.value);
     if (res.found) {
       await store.commitProjectMutation(`目标主频自动求解 (${res.actual_sysclk_mhz} MHz)`, (proj) => {
         proj.clock_config = JSON.parse(JSON.stringify(res.config));
         proj.clock_config.target_sysclk_mhz = clamped;
       });
-      store.notify(`已自动匹配 SYSCLK = ${res.actual_sysclk_mhz} MHz`, "success");
+      store.notify(`${isWchBle.value ? "HCLK" : "试算 SYSCLK"} = ${res.actual_sysclk_mhz} MHz`, "success");
     } else {
       store.notify(res.message, "error");
     }
@@ -765,7 +804,8 @@ async function resetClockToDefault() {
   const spec = device.value.clock_spec;
   if (!spec) return;
   const probeProj: ProjectFile = JSON.parse(JSON.stringify(project.value));
-  probeProj.clock_config.target_sysclk_mhz = spec.max_sysclk_mhz;
+  probeProj.clock_config.target_sysclk_mhz = isWchBle.value ? 6.4 : spec.max_sysclk_mhz;
+  if (isWchBle.value) probeProj.clock_config.lse_enabled = false;
   probeProj.clock_config.locked_nodes = [];
   const res = await backend.autoSolveClock(probeProj, false);
   if (res.found) {
@@ -878,7 +918,7 @@ async function confirmDisableHse() {
 
 async function runClockAutoSolve() {
   try {
-    solveModal.value = await backend.autoSolveClock(project.value, solveRequireUsb.value);
+    solveModal.value = await backend.autoSolveClock(project.value, requireUsb.value);
   } catch (err) {
     store.notify(`时钟求解失败: ${String(err)}`, "error");
   }
@@ -897,7 +937,16 @@ async function applyClockSolve() {
 defineExpose({ runClockAutoSolve });
 </script>
 
+<style scoped src="./clock-schematic.css"></style>
 <style scoped>
+.model-note {
+  position: absolute;
+  right: 16px;
+  top: 12px;
+  color: #92400e;
+  font-size: 12px;
+}
+
 .cubemx-clock-page {
   height: 100%;
   display: flex;
@@ -1014,294 +1063,6 @@ defineExpose({ runClockAutoSolve });
   display: flex;
   justify-content: flex-start;
   align-items: flex-start;
-}
-
-.cmx-sheet-scaler {
-  position: relative;
-  margin: 0 auto;
-  flex-shrink: 0;
-}
-
-.cmx-sheet {
-  position: relative;
-  width: 1280px;
-  height: 690px;
-  background: #ffffff;
-  border: 1.5px solid #475569;
-  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.08);
-  user-select: none;
-}
-
-.cmx-svg {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-}
-
-.n-lbl {
-  position: absolute;
-  font-size: 10.5px;
-  color: #475569;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.n-range {
-  position: absolute;
-  font-size: 10px;
-  color: #0284c7;
-  white-space: nowrap;
-}
-
-.n-range.err {
-  color: #dc2626;
-  font-weight: 600;
-}
-
-.n-max {
-  position: absolute;
-  font-size: 10px;
-  color: #0284c7;
-  white-space: nowrap;
-}
-
-.n-max.err {
-  color: #dc2626;
-  font-weight: 700;
-}
-
-.n-box-row {
-  position: absolute;
-  display: flex;
-  align-items: center;
-  gap: 3px;
-}
-
-.cmx-input {
-  height: 26px;
-  padding: 2px 5px;
-  font-size: 12px;
-  text-align: center;
-  border: 1.5px solid #0284c7;
-  border-radius: 2px;
-  background: #ffffff;
-  color: #0f172a;
-}
-
-.cmx-input.disabled {
-  background: #f1f5f9;
-  border-color: #cbd5e1;
-  color: #94a3b8;
-}
-
-.cmx-input.error {
-  border-color: #dc2626;
-  background: #fef2f2;
-  color: #b91c1c;
-}
-
-.osc-chip {
-  height: 26px;
-  padding: 0 7px;
-  font-size: 11px;
-  font-weight: 700;
-  border-radius: 2px;
-  border: 1px solid #94a3b8;
-  background: #cbd5e1;
-  color: #475569;
-}
-
-.osc-chip.on {
-  background: #0284c7;
-  border-color: #0369a1;
-  color: #ffffff;
-}
-
-.osc-chip.err {
-  background: #dc2626;
-  border-color: #991b1b;
-  color: #ffffff;
-}
-
-.cmx-fixed-blue {
-  position: absolute;
-  height: 26px;
-  background: #0284c7;
-  color: #ffffff;
-  border: 1px solid #0369a1;
-  border-radius: 2px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 11.5px;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.cmx-prescaler-static {
-  position: absolute;
-  width: 48px;
-  height: 24px;
-  border: 1px solid #94a3b8;
-  background: #f8fafc;
-  color: #475569;
-  font-size: 11px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 2px;
-}
-
-.cmx-select {
-  height: 26px;
-  padding: 0 4px;
-  font-size: 11.5px;
-  border: 1.5px solid #0284c7;
-  border-radius: 2px;
-  background: #ffffff;
-  color: #0f172a;
-}
-
-.inline-ctrl {
-  position: absolute;
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-
-.mini-lock {
-  width: 18px;
-  height: 26px;
-  padding: 0;
-  border: 1px solid #cbd5e1;
-  border-radius: 2px;
-  background: #f8fafc;
-  color: #94a3b8;
-}
-
-.mini-lock.locked {
-  background: #0f172a;
-  border-color: #0f172a;
-  color: #fbbf24;
-}
-
-.vco-badge {
-  position: absolute;
-  font-size: 10px;
-  background: #f0f9ff;
-  border: 1px solid #bae6fd;
-  color: #0369a1;
-  padding: 2px 6px;
-  border-radius: 3px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.vco-badge span {
-  color: #64748b;
-  margin-left: 3px;
-}
-
-.vco-badge.err {
-  background: #fef2f2;
-  border-color: #fca5a5;
-  color: #dc2626;
-  font-weight: 700;
-}
-
-.mux-tag {
-  position: absolute;
-  font-size: 10px;
-  color: #334155;
-  font-family: var(--font-mono);
-  white-space: nowrap;
-}
-
-.mux-dot {
-  position: absolute;
-  width: 12px;
-  height: 12px;
-  padding: 0;
-  border-radius: 50%;
-  border: 1.5px solid #64748b;
-  background: #ffffff;
-}
-
-.mux-dot.active {
-  border-color: #0284c7;
-  background: #0284c7;
-  box-shadow: inset 0 0 0 2px #ffffff;
-}
-
-.mux-dot:disabled {
-  opacity: 0.35;
-}
-
-.cmx-target-input {
-  position: absolute;
-  height: 28px;
-  padding: 2px 6px;
-  font-size: 13px;
-  font-weight: 700;
-  text-align: center;
-  border: 2px solid #0284c7;
-  border-radius: 2px;
-  background: #ffffff;
-  color: #0369a1;
-}
-
-.cmx-target-input.hi {
-  background: #eff6ff;
-  border-color: #1d4ed8;
-}
-
-.cmx-target-input.error {
-  background: #fef2f2;
-  border-color: #dc2626;
-  color: #b91c1c;
-}
-
-.cmx-out-box {
-  position: absolute;
-  width: 76px;
-  height: 26px;
-  border: 1.5px solid #0284c7;
-  border-radius: 2px;
-  background: #ffffff;
-  color: #0369a1;
-  font-size: 12px;
-  font-weight: 600;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-}
-
-.cmx-out-box.hi {
-  background: #dbeafe;
-  border-color: #1d4ed8;
-  color: #1e3a8a;
-}
-
-.cmx-out-box.warn {
-  border-color: #ea580c;
-  background: #fff7ed;
-  color: #9a3412;
-}
-
-.cmx-out-box.error {
-  border-color: #dc2626;
-  background: #fef2f2;
-  color: #b91c1c;
-  font-weight: 700;
-}
-
-.out-lbl {
-  position: absolute;
-  font-size: 10.5px;
-  color: #334155;
-  line-height: 1.25;
-  white-space: nowrap;
 }
 
 .clock-issues-bar {

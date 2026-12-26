@@ -954,6 +954,13 @@ pub fn auto_assign_pins(
             }
         }
 
+        if device.coverage.clock_model == ClockModel::WchBle && project.clock_config.lse_enabled {
+            if let Some(spec) = &device.clock_spec {
+                occupied_pins.extend(spec.lse_pins.iter().cloned());
+                used_instances.insert("OSC_LSE".into());
+            }
+        }
+
         // Also if HSE is enabled in clock config, reserve HSE pins
         if project.clock_config.hse_enabled {
             if let Some(cspec) = &device.clock_spec {

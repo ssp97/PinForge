@@ -829,6 +829,14 @@ function buildStm32ClockSpec(family, maxFreqMhz, hsePins, lsePins) {
   };
 }
 
+// WCH CH573DS1, CH583DS1 and CH592DS1 §6.1. Only these series share
+// R16_CLK_SYS_CFG, and the Fsys upper bound differs between generations.
+const wchBleMaxMHz = new Map([
+  ["CH571", 60], ["CH573", 60],
+  ["CH581", 80], ["CH582", 80], ["CH583", 80],
+  ["CH591", 80], ["CH592", 80],
+]);
+
 function buildCh32ClockSpec(partNumber, maxFreqMhz, hasPins) {
   const u = partNumber.toUpperCase();
   const maxSys = maxFreqMhz || 48;
@@ -880,6 +888,21 @@ function buildCh32ClockSpec(partNumber, maxFreqMhz, hasPins) {
       pllq_options: [1, 2],
       usb_requires_48mhz: true,
       usb_tolerance_pct: 0.25,
+    };
+  }
+  if (wchBleMaxMHz.has(u.slice(0, 5))) {
+    return {
+      hsi_mhz: 0, lsi_khz: 32,
+      hse_min_mhz: 32, hse_max_mhz: 32, hse_default_mhz: 32,
+      hse_pins: [],
+      lse_pins: hasPins.has("PA10") && hasPins.has("PA11") ? ["PA10", "PA11"] : [],
+      max_sysclk_mhz: maxSys, max_ahb_mhz: maxSys,
+      max_apb1_mhz: 0, max_apb2_mhz: 0,
+      vco_min_mhz: 480, vco_max_mhz: 480,
+      pllm_range: [1, 1], plln_range: [15, 15],
+      pllp_options: Array.from({ length: 31 }, (_, i) => i + 2),
+      pllq_options: [10],
+      usb_requires_48mhz: !u.startsWith("CH571K"), usb_tolerance_pct: 0.25,
     };
   }
   // CH56x / CH57x / CH58x / CH59x / CH645 use dedicated XI/XO crystal pins (not GPIO PD0/PD1 or PA1/PA2)
@@ -2089,7 +2112,8 @@ function parseAllCh32Chips() {
     if (!chip || !chip.name) continue;
 
     const raw = chip._raw || {};
-    const maxFreq = parseFreqMhz(raw.Freq || (chip.product_type && chip.product_type.match(/(\d+)M/)?.[1]) || 48);
+    const maxFreq = wchBleMaxMHz.get(chip.name) ??
+      parseFreqMhz(raw.Freq || (chip.product_type && chip.product_type.match(/(\d+)M/)?.[1]) || 48);
     let flashKb = parseSizeKb(raw.Flash);
     let ramKb = parseSizeKb(raw.SRAM);
 
@@ -2769,6 +2793,7 @@ function parseAllCh32Chips() {
           pins: hasEffectivePins ? "full" : "missing",
           conflict_rules: hasEffectivePins ? "full" : "missing",
           clock_tree: hasEffectivePins ? "full" : "partial",
+          ...(wchBleMaxMHz.has(chip.name) ? { clock_model: "wch_ble" } : {}),
         },
         data_source: kicadSym ? "ch32-rs/ch32-data + openwch/schpcb_lib" : "ch32-rs/ch32-data",
         summary: `${chip.subfamily || chip.family || "WCH RISC-V MCU"} · ${maxFreq}MHz · ${flashKb}KB Flash / ${ramKb}KB RAM · ${pkgName}`,

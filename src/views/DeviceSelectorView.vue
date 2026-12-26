@@ -412,7 +412,7 @@
                 <span class="badge" :class="'badge-' + selectedDevice.coverage.package">封装: {{ COVERAGE_LABEL[selectedDevice.coverage.package] }}</span>
                 <span class="badge" :class="'badge-' + selectedDevice.coverage.pins">引脚: {{ COVERAGE_LABEL[selectedDevice.coverage.pins] }}</span>
                 <span class="badge" :class="'badge-' + selectedDevice.coverage.conflict_rules">冲突: {{ COVERAGE_LABEL[selectedDevice.coverage.conflict_rules] }}</span>
-                <span class="badge" :class="'badge-' + selectedDevice.coverage.clock_tree">时钟: {{ COVERAGE_LABEL[selectedDevice.coverage.clock_tree] }}</span>
+                <span class="badge" :class="'badge-' + (selectedDevice.coverage.clock_model === 'generic' && selectedDevice.coverage.clock_tree === 'full' ? 'partial' : selectedDevice.coverage.clock_tree)">时钟: {{ clockCoverageLabel(selectedDevice.coverage) }}</span>
               </div>
             </div>
 
@@ -759,6 +759,7 @@ import type {
   Requirement,
 } from "@/types/pinforge";
 import {
+  clockCoverageLabel,
   COVERAGE_LABEL,
   MATCH_STATUS_LABEL,
   PERIPHERAL_TYPE_OPTIONS,
@@ -1191,7 +1192,7 @@ const visibleCompareRows = computed(() => {
     },
     {
       label: "时钟树覆盖",
-      values: devs.map((d) => COVERAGE_LABEL[d.coverage.clock_tree]),
+      values: devs.map((d) => clockCoverageLabel(d.coverage)),
     },
     {
       label: "主要限制",

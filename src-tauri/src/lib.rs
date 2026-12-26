@@ -704,8 +704,41 @@ mod tests {
         assert!(v205.peripherals.len() >= 10);
         assert_eq!(v205.coverage.pins, CoverageLevel::Full);
 
+        for (part, max) in [("CH573F", 60.0), ("CH581F", 80.0), ("CH582M", 80.0),
+                            ("CH583M", 80.0), ("CH591R", 80.0), ("CH592X", 80.0)] {
+            let chip = resolve_device_with_variant(part, None).unwrap();
+            assert_eq!(chip.coverage.clock_model, ClockModel::WchBle);
+            let mut cfg = default_clock_for_device(&chip);
+            cfg.target_sysclk_mhz = max;
+            let solution = solve_clock(&chip, &cfg, true);
+            assert_eq!(solution.actual_sysclk_mhz, max);
+            assert_eq!(solution.actual_usb_mhz, Some(48.0));
+        }
+
         // CH571D: fused from official openwch/schpcb_lib with exact 20 physical pins & full peripherals!
         let ch571d = resolve_device_with_variant("CH571D", None).unwrap();
+        let mut project = create_unsaved_project(ch571d.id.clone(), None, vec![]).unwrap();
+        for (target, source, div) in [(6.4, "HSE", 5), (60.0, "PLL", 8), (15.0, "PLL", 32), (0.032, "CK32K", 32)] {
+            if target != 6.4 {
+                project.clock_config.target_sysclk_mhz = target;
+                let solved = solve_clock(&ch571d, &project.clock_config, true);
+                assert!(solved.found);
+                project.clock_config = solved.config;
+            }
+            assert_eq!(project.clock_config.sysclk_source, source);
+            assert_eq!(project.clock_config.pllp, div);
+            let tree = evaluate_clock(&ch571d, &project);
+            assert!(tree.issues.is_empty());
+            assert!(tree.nodes.iter().any(|n| n.id == "HCLK" && n.freq_mhz == target));
+            assert!(tree.nodes.iter().any(|n| n.id == "PERIPH_USB" && n.freq_mhz == 48.0));
+        }
+        project.clock_config.target_sysclk_mhz = 12.0;
+        assert!(!solve_clock(&ch571d, &project.clock_config, true).found);
+        let ch571k = resolve_device_with_variant("CH571K", None).unwrap();
+        let small = create_unsaved_project(ch571k.id.clone(), None, vec![]).unwrap();
+        let tree = evaluate_clock(&ch571k, &small);
+        assert!(!tree.nodes.iter().any(|n| n.id == "LSE" || n.id == "PERIPH_USB"));
+        assert!(!solve_clock(&ch571k, &small.clock_config, true).found);
         assert_eq!(ch571d.coverage.package, CoverageLevel::Full);
         assert_eq!(ch571d.coverage.pins, CoverageLevel::Full);
         assert_eq!(ch571d.pins.len(), 20);
