@@ -152,9 +152,14 @@ export interface CatalogMeta {
   generated_at: string;
   stm32_open_pin_data_rev: string;
   ch32_data_rev: string;
+  espressif_kicad_rev?: string;
+  esp_hal_rev?: string;
   stm32_mcu_count: number;
   stm32_board_count: number;
   ch32_mcu_count: number;
+  espressif_soc_count?: number;
+  espressif_module_count?: number;
+  espressif_board_count?: number;
   total_count: number;
 }
 

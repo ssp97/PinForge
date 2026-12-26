@@ -1909,26 +1909,30 @@ fn build_devboard_esp32s3() -> DeviceDefinition {
     dev
 }
 
-/// Hand-curated non-STM32 MCUs, modules, and finely verified WCH chips.
-/// STM32 full catalog (including STM32F407VGT6, STM32H743VIT6, STM32F103C8T6) and
-/// remaining WCH CH32/CH5xx/CH6xx chips are loaded from embedded sharded database.
+/// Hand-curated non-STM32/non-Espressif MCUs and finely verified WCH chips.
+/// STM32 full catalog, Espressif ESP32 full series (SoCs + official modules + DevKits),
+/// and remaining WCH CH32/CH5xx/CH6xx chips are loaded from embedded sharded database.
 pub fn hand_curated_catalog() -> Vec<DeviceDefinition> {
     vec![
         build_mimxrt1062(),
         build_ch32v307(),
         build_ch32x035(),
-        build_esp32_s3_wroom1(),
-        build_esp32_c3_mini1(),
         build_rp2040(),
         build_nrf52840(),
         build_devboard_ch32v307(),
-        build_devboard_esp32s3(),
     ]
 }
 
 #[allow(dead_code)]
 pub fn built_in_catalog() -> Vec<DeviceDefinition> {
-    let _ = (build_stm32h743, build_stm32f407, build_stm32f103);
+    let _ = (
+        build_stm32h743,
+        build_stm32f407,
+        build_stm32f103,
+        build_esp32_s3_wroom1,
+        build_esp32_c3_mini1,
+        build_devboard_esp32s3,
+    );
     hand_curated_catalog()
 }
 

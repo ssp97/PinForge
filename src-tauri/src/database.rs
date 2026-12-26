@@ -39,6 +39,8 @@ struct CompactPin {
     #[serde(default)]
     iu: Option<String>,
     #[serde(default)]
+    io: Option<u8>,
+    #[serde(default)]
     f: Vec<Vec<String>>,
 }
 
@@ -146,6 +148,7 @@ fn decode_cat(c: &str) -> String {
 
 fn decode_compact_pin(cp: &CompactPin) -> PinDefinition {
     let is_gpio = matches!(cp.k, PinKind::Gpio | PinKind::Clock);
+    let is_input_only = cp.io == Some(1);
     let functions = cp
         .f
         .iter()
@@ -173,10 +176,22 @@ fn decode_compact_pin(cp: &CompactPin) -> PinDefinition {
         strapping_note: cp.sn.clone(),
         unrouted: cp.u == Some(1),
         internal_use: cp.iu.clone(),
-        supported_directions: if is_gpio { default_dirs() } else { Vec::new() },
-        supported_pulls: if is_gpio { default_pulls() } else { Vec::new() },
-        supported_speeds: if is_gpio { default_speeds() } else { Vec::new() },
-        supported_output_types: if is_gpio { default_outputs() } else { Vec::new() },
+        supported_directions: if !is_gpio {
+            Vec::new()
+        } else if is_input_only {
+            vec!["Alternate".into(), "Input".into(), "Analog".into()]
+        } else {
+            default_dirs()
+        },
+        supported_pulls: if !is_gpio {
+            Vec::new()
+        } else if is_input_only {
+            vec!["None".into()]
+        } else {
+            default_pulls()
+        },
+        supported_speeds: if is_gpio && !is_input_only { default_speeds() } else { Vec::new() },
+        supported_output_types: if is_gpio && !is_input_only { default_outputs() } else { Vec::new() },
         functions,
     }
 }

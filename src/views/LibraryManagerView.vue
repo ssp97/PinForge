@@ -46,6 +46,11 @@
           <code class="mono">{{ store.catalogMeta.ch32_data_rev }}</code>
           ({{ store.catalogMeta.ch32_mcu_count }} WCH 芯片)
         </span>
+        <span v-if="store.catalogMeta.espressif_kicad_rev">
+          <strong>Espressif</strong>
+          <code class="mono">{{ store.catalogMeta.espressif_kicad_rev }}</code>
+          ({{ store.catalogMeta.espressif_soc_count || 0 }} SoC + {{ store.catalogMeta.espressif_module_count || 0 }} 官方模组 + {{ store.catalogMeta.espressif_board_count || 0 }} 开发板)
+        </span>
         <span class="muted">离线更新命令：<code class="mono">npm run db:update</code></span>
       </div>
 

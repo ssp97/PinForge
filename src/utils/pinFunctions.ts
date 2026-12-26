@@ -30,12 +30,18 @@ export function canEditPin(pin: PinDefinition): boolean {
 export function buildGpioModeOptions(pin: PinDefinition): PinMenuFunctionOption[] {
   if (!supportsGpioModes(pin)) return [];
   const extiSig = getPinExtiSignal(pin);
+  const canOutput =
+    pin.supported_directions.length === 0 || pin.supported_directions.includes("Output");
   const modes: { signal: string; direction: string; hint: string }[] = [
-    { signal: "GPIO_Input", direction: "Input", hint: "输入" },
-    { signal: "GPIO_Output", direction: "Output", hint: "输出" },
-    { signal: "GPIO_Analog", direction: "Analog", hint: "模拟" },
-    { signal: extiSig, direction: "Input", hint: "外部中断" },
+    { signal: "GPIO_Input", direction: "Input", hint: canOutput ? "输入" : "仅输入" },
   ];
+  if (canOutput) {
+    modes.push({ signal: "GPIO_Output", direction: "Output", hint: "输出" });
+  }
+  modes.push(
+    { signal: "GPIO_Analog", direction: "Analog", hint: "模拟" },
+    { signal: extiSig, direction: "Input", hint: "外部中断" }
+  );
 
   return modes.map((m) => ({
     key: `GPIO|${m.signal}|`,

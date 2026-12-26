@@ -312,9 +312,9 @@
         <template v-else>
         <!-- Package Body -->
         <g>
-          <!-- Antenna keepout zone for castellated RF module -->
+          <!-- Antenna keepout zone for 3-sided castellated RF modules (only when top edge has no pads) -->
           <rect
-            v-if="device.package_type === 'MODULE_CASTELLATED' && viewMode === 'module_pads'"
+            v-if="device.package_type === 'MODULE_CASTELLATED' && viewMode === 'module_pads' && topPins.length === 0"
             :x="-bodyW / 2"
             :y="-bodyH / 2 - 58"
             :width="bodyW"
@@ -325,7 +325,7 @@
             stroke-width="2"
           />
           <text
-            v-if="device.package_type === 'MODULE_CASTELLATED' && viewMode === 'module_pads'"
+            v-if="device.package_type === 'MODULE_CASTELLATED' && viewMode === 'module_pads' && topPins.length === 0"
             x="0"
             :y="-bodyH / 2 - 24"
             text-anchor="middle"
@@ -333,7 +333,7 @@
             font-size="11"
             font-family="monospace"
           >
-            PCB ANTENNA KEEPOUT
+            {{ /(?:U|UE|IE)$/i.test(device.part_number) ? "U.FL / IPEX ANTENNA CONNECTOR" : "PCB ANTENNA KEEPOUT" }}
           </text>
 
           <rect

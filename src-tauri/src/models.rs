@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 pub const SCHEMA_VERSION: &str = "0.1.0";
-pub const CATALOG_VERSION: &str = "2026.12.2";
+pub const CATALOG_VERSION: &str = "2026.12.3";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -577,9 +577,19 @@ pub struct CatalogMeta {
     pub generated_at: String,
     pub stm32_open_pin_data_rev: String,
     pub ch32_data_rev: String,
+    #[serde(default)]
+    pub espressif_kicad_rev: String,
+    #[serde(default)]
+    pub esp_hal_rev: String,
     pub stm32_mcu_count: usize,
     pub stm32_board_count: usize,
     pub ch32_mcu_count: usize,
+    #[serde(default)]
+    pub espressif_soc_count: usize,
+    #[serde(default)]
+    pub espressif_module_count: usize,
+    #[serde(default)]
+    pub espressif_board_count: usize,
     #[serde(default)]
     pub total_count: usize,
 }

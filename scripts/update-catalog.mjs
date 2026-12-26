@@ -20,6 +20,7 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { execSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { parseAllEspressifDevices } from "./espressif-catalog.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -28,6 +29,8 @@ const CACHE_DIR = path.join(ROOT, ".cache", "upstream");
 const STM32_DIR = path.join(CACHE_DIR, "STM32_open_pin_data");
 const CH32_DIR = path.join(CACHE_DIR, "ch32-data");
 const SCHPCB_DIR = path.join(CACHE_DIR, "schpcb_lib");
+const ESP_KICAD_DIR = path.join(CACHE_DIR, "espressif-kicad-libraries");
+const ESP_HAL_DIR = path.join(CACHE_DIR, "esp-hal");
 const OUT_DIR = path.join(ROOT, "src-tauri", "data");
 
 const DO_PULL = process.argv.includes("--pull");
@@ -63,11 +66,28 @@ function ensureUpstreamRepos() {
       dir: SCHPCB_DIR,
       url: "https://github.com/openwch/schpcb_lib.git",
     },
+    {
+      name: "espressif-kicad-libraries",
+      dir: ESP_KICAD_DIR,
+      url: "https://github.com/espressif/kicad-libraries.git",
+      sparse: ["symbols", "footprints"],
+    },
+    {
+      name: "esp-hal",
+      dir: ESP_HAL_DIR,
+      url: "https://github.com/esp-rs/esp-hal.git",
+      sparse: ["esp-metadata"],
+    },
   ];
   for (const r of repos) {
     if (!fs.existsSync(r.dir)) {
       console.log(`[sync] Cloning ${r.name}...`);
-      runGit(`git clone --depth 1 ${r.url} "${r.dir}"`, CACHE_DIR);
+      if (r.sparse) {
+        runGit(`git clone --depth 1 --filter=blob:none --sparse ${r.url} "${r.dir}"`, CACHE_DIR);
+        runGit(`git sparse-checkout set ${r.sparse.join(" ")}`, r.dir);
+      } else {
+        runGit(`git clone --depth 1 ${r.url} "${r.dir}"`, CACHE_DIR);
+      }
     } else if (DO_PULL) {
       console.log(`[sync] Pulling latest ${r.name}...`);
       runGit("git pull --ff-only", r.dir);
@@ -933,6 +953,7 @@ function compactPin(p) {
   if (p.strapping_note) out.sn = p.strapping_note;
   if (p.unrouted) out.u = 1;
   if (p.internal_use) out.iu = p.internal_use;
+  if (p.input_only) out.io = 1;
   if (p.functions && p.functions.length > 0) {
     // [signal, instance, ptype, catCode, remap_group?]
     out.f = p.functions.map((f) => {
@@ -2718,11 +2739,15 @@ function writeOutputs(allDevices, meta) {
 
   for (const dev of uniqueDevices) {
     const shardName =
-      dev.category === "dev_board"
-        ? "ST_BOARDS"
-        : dev.vendor.startsWith("WCH")
-          ? "WCH_CH32"
-          : dev.series;
+      dev.vendor === "Espressif"
+        ? dev.category === "dev_board"
+          ? "ESP32_BOARDS"
+          : dev.series
+        : dev.category === "dev_board"
+          ? "ST_BOARDS"
+          : dev.vendor.startsWith("WCH")
+            ? "WCH_CH32"
+            : dev.series;
     if (!shardGroups.has(shardName)) {
       shardGroups.set(shardName, {
         devices: [],
@@ -2799,17 +2824,29 @@ function main() {
   const ch32Devices = parseAllCh32Chips();
   console.log(`[build]   -> ${ch32Devices.length} WCH CH32/CH5xx/CH6xx chips parsed`);
 
+  console.log("[build] Parsing Espressif ESP32 full series (SoCs + official modules + DevKits)...");
+  const espDevices = parseAllEspressifDevices(ESP_KICAD_DIR, ESP_HAL_DIR);
+  const espSocs = espDevices.filter((d) => d.category === "mcu_soc").length;
+  const espMods = espDevices.filter((d) => d.category === "module_core").length;
+  const espBoards = espDevices.filter((d) => d.category === "dev_board").length;
+  console.log(`[build]   -> ${espDevices.length} Espressif devices parsed (${espSocs} SoCs, ${espMods} modules, ${espBoards} DevKits)`);
+
   const meta = {
-    catalog_version: "2026.12.2",
+    catalog_version: "2026.12.3",
     generated_at: new Date().toISOString(),
     stm32_open_pin_data_rev: getGitRev(STM32_DIR),
     ch32_data_rev: getGitRev(CH32_DIR),
+    espressif_kicad_rev: getGitRev(ESP_KICAD_DIR),
+    esp_hal_rev: getGitRev(ESP_HAL_DIR),
     stm32_mcu_count: stm32Mcus.length,
     stm32_board_count: stm32Boards.length,
     ch32_mcu_count: ch32Devices.length,
+    espressif_soc_count: espSocs,
+    espressif_module_count: espMods,
+    espressif_board_count: espBoards,
   };
 
-  const stats = writeOutputs([...stm32Mcus, ...stm32Boards, ...ch32Devices], meta);
+  const stats = writeOutputs([...stm32Mcus, ...stm32Boards, ...ch32Devices, ...espDevices], meta);
   const elapsed = ((Date.now() - t0) / 1000).toFixed(2);
   console.log(`[done] Built ${stats.total} devices across ${stats.shardCount} shards in ${elapsed}s`);
   console.log(`[done]   catalog_index.json.gz : ${stats.indexKb} KB`);

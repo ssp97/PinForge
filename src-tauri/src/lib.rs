@@ -340,13 +340,13 @@ mod tests {
     #[test]
     fn test_esp32_module_internal_and_unrouted_pins_protected() {
         let dev = resolve_device_with_variant("esp32-s3-wroom-1", Some("N16R8")).unwrap();
-        let io35 = dev.pins.iter().find(|p| p.id == "IO35").unwrap();
-        assert!(io35.internal_use.is_some(), "IO35 must be internally occupied on N16R8");
+        let gpio35 = dev.pins.iter().find(|p| p.id == "GPIO35").unwrap();
+        assert!(gpio35.internal_use.is_some(), "GPIO35 must be internally occupied on N16R8");
 
         let gpio33 = dev.pins.iter().find(|p| p.id == "GPIO33").unwrap();
         assert!(gpio33.unrouted, "GPIO33 must be marked unrouted");
 
-        // Assigning to IO35 or GPIO33 must produce validation errors
+        // Assigning to GPIO35 or GPIO33 must produce validation errors
         let mut proj = ProjectFile {
             schema_version: SCHEMA_VERSION.into(),
             catalog_version: CATALOG_VERSION.into(),
@@ -362,9 +362,9 @@ mod tests {
             updated_at: "".into(),
         };
         proj.pin_assignments.insert(
-            "IO35".into(),
+            "GPIO35".into(),
             PinAssignment {
-                pin_id: "IO35".into(),
+                pin_id: "GPIO35".into(),
                 signal: Some("GPIO".into()),
                 peripheral_instance: Some("GPIO".into()),
                 peripheral_type: Some("GPIO".into()),
@@ -381,7 +381,7 @@ mod tests {
             },
         );
         let issues = validate_project(&dev, &proj);
-        assert!(issues.iter().any(|i| i.severity == "error" && i.target_pin_id.as_deref() == Some("IO35")));
+        assert!(issues.iter().any(|i| i.severity == "error" && i.target_pin_id.as_deref() == Some("GPIO35")));
     }
 
     #[test]
@@ -729,5 +729,119 @@ mod tests {
         assert_eq!(ch582m.pins.len(), 48);
         assert!(ch582m.peripherals.iter().any(|p| p.instance == "I2C0"));
         assert!(ch582m.peripherals.iter().any(|p| p.instance == "USBFS2"));
+    }
+
+    #[test]
+    fn test_esp32_full_series_and_modules_integrity() {
+        let idx = db_catalog_index();
+        let esp_summaries: Vec<_> = idx
+            .devices
+            .iter()
+            .filter(|d| d.vendor == "Espressif")
+            .collect();
+        assert!(esp_summaries.len() >= 70, "Expected full ESP32 catalog (>=70), got {}", esp_summaries.len());
+
+        // All 11 official ESP32 series must be present
+        for expected_series in [
+            "ESP32", "ESP32-S2", "ESP32-S3", "ESP32-S31",
+            "ESP32-C2", "ESP32-C3", "ESP32-C5", "ESP32-C6",
+            "ESP32-C61", "ESP32-H2", "ESP32-P4",
+        ] {
+            assert!(
+                esp_summaries.iter().any(|d| d.series == expected_series),
+                "Missing Espressif series {}",
+                expected_series
+            );
+        }
+
+        // Verify zero orphan signals and clean default clock tree across ALL Espressif devices
+        for sum in &esp_summaries {
+            let dev = resolve_device_with_variant(&sum.id, None).unwrap();
+            assert_eq!(dev.coverage.package, CoverageLevel::Full, "{} package coverage", dev.part_number);
+            assert_eq!(dev.coverage.pins, CoverageLevel::Full, "{} pins coverage", dev.part_number);
+            assert!(dev.clock_spec.is_some(), "{} missing clock_spec", dev.part_number);
+
+            for per in &dev.peripherals {
+                for sig in &per.signals {
+                    let exists = dev.pins.iter().any(|pin| {
+                        !pin.unrouted
+                            && pin.internal_use.is_none()
+                            && pin.functions.iter().any(|f| {
+                                f.peripheral_instance == per.instance && f.signal == sig.name
+                            })
+                    });
+                    assert!(
+                        exists,
+                        "Espressif {} has orphan peripheral signal {}.{}",
+                        dev.part_number, per.instance, sig.name
+                    );
+                }
+            }
+
+            // Default clock config must evaluate with 0 errors
+            let clk_cfg = default_clock_for_device(&dev);
+            let proj = ProjectFile {
+                schema_version: SCHEMA_VERSION.into(),
+                catalog_version: CATALOG_VERSION.into(),
+                name: "ClkCheck".into(),
+                description: "".into(),
+                device_id: dev.id.clone(),
+                variant_id: None,
+                requirements: vec![],
+                pin_assignments: HashMap::new(),
+                clock_config: clk_cfg,
+                assignment_prefs: AssignmentPrefs::default(),
+                created_at: "".into(),
+                updated_at: "".into(),
+            };
+            let ce = evaluate_clock(&dev, &proj);
+            let errs: Vec<_> = ce.issues.iter().filter(|i| i.severity == "error").collect();
+            assert!(
+                errs.is_empty(),
+                "Espressif {} default clock had errors: {:?}",
+                dev.part_number,
+                errs
+            );
+        }
+
+        // Classic ESP32 GPIO34 must be input-only (no Output direction, no UART TX / I2C SDA / PWM)
+        let esp32_wroom = resolve_device_with_variant("esp32-wroom-32e", Some("N4")).unwrap();
+        let gpio34 = esp32_wroom.pins.iter().find(|p| p.id == "GPIO34").unwrap();
+        assert!(!gpio34.supported_directions.contains(&"Output".to_string()));
+        assert!(!gpio34.functions.iter().any(|f| f.signal == "TX" || f.signal == "SDA" || f.peripheral_type == "PWM"));
+        assert!(gpio34.functions.iter().any(|f| f.peripheral_instance == "ADC1" && f.signal == "IN6"));
+        assert!(gpio34.functions.iter().any(|f| f.peripheral_instance == "UART1" && f.signal == "RX"));
+        assert!(esp32_wroom.peripherals.iter().any(|p| p.peripheral_type == "ETH"));
+
+        // ESP32-P4: USB 2.0 HS + USB FS + 100M RMII ETH + SDIO + 5x UART + 3x CAN
+        let p4 = resolve_device_with_variant("esp32-p4", None).unwrap();
+        assert!(p4.peripherals.iter().any(|p| p.peripheral_type == "USB_HS" && p.capabilities.contains(&"builtin_phy".to_string())));
+        assert!(p4.peripherals.iter().any(|p| p.peripheral_type == "ETH"));
+        assert!(p4.peripherals.iter().any(|p| p.peripheral_type == "SDIO"));
+        assert!(p4.peripherals.iter().any(|p| p.instance == "MIPI_DSI"));
+
+        // Official modules across key families exist and resolve cleanly
+        for mod_id in [
+            "esp32-wroom-32e",
+            "esp32-wroom-32ue",
+            "esp32-wrover-e",
+            "esp32-s3-wroom-1",
+            "esp32-s3-wroom-1u",
+            "esp32-s3-wroom-2",
+            "esp32-s3-mini-1",
+            "esp32-c3-mini-1",
+            "esp32-c3-wroom-02",
+            "esp8684-wroom-02c",
+            "esp32-c5-wroom-1",
+            "esp32-c6-wroom-1",
+            "esp32-c6-mini-1",
+            "esp32-c61-wroom-1",
+            "esp32-h2-mini-1",
+            "esp32-s31-wroom-1",
+        ] {
+            let m = resolve_device_with_variant(mod_id, None)
+                .unwrap_or_else(|| panic!("Expected official module {} to exist", mod_id));
+            assert_eq!(m.category, DeviceCategory::ModuleCore);
+        }
     }
 }
