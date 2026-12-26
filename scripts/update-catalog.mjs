@@ -831,11 +831,10 @@ function buildStm32ClockSpec(family, maxFreqMhz, hsePins, lsePins) {
 
 // WCH CH573DS1, CH583DS1 and CH592DS1 §6.1. Only these series share
 // R16_CLK_SYS_CFG, and the Fsys upper bound differs between generations.
-const wchBleMaxMHz = new Map([
-  ["CH571", 60], ["CH573", 60],
-  ["CH581", 80], ["CH582", 80], ["CH583", 80],
-  ["CH591", 80], ["CH592", 80],
-]);
+const clockProfiles = JSON.parse(fs.readFileSync(path.join(ROOT, "src-tauri/clock-models/models.json"), "utf8"));
+const wchBleMaxMHz = new Map(Object.values(clockProfiles)
+  .filter(profile => profile.extends === "wch-ble")
+  .flatMap(profile => profile.prefixes.map(prefix => [prefix, profile.nodes.HCLK.max / 1e6])));
 
 function buildCh32ClockSpec(partNumber, maxFreqMhz, hasPins) {
   const u = partNumber.toUpperCase();
@@ -2793,7 +2792,6 @@ function parseAllCh32Chips() {
           pins: hasEffectivePins ? "full" : "missing",
           conflict_rules: hasEffectivePins ? "full" : "missing",
           clock_tree: hasEffectivePins ? "full" : "partial",
-          ...(wchBleMaxMHz.has(chip.name) ? { clock_model: "wch_ble" } : {}),
         },
         data_source: kicadSym ? "ch32-rs/ch32-data + openwch/schpcb_lib" : "ch32-rs/ch32-data",
         summary: `${chip.subfamily || chip.family || "WCH RISC-V MCU"} · ${maxFreq}MHz · ${flashKb}KB Flash / ${ramKb}KB RAM · ${pkgName}`,

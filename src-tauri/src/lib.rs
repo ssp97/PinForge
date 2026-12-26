@@ -215,12 +215,23 @@ fn evaluate_project_clock(project: ProjectFile) -> Result<ClockEvaluation, Strin
 }
 
 #[tauri::command]
+fn edit_clock_node(project: ProjectFile, field: String, value: serde_json::Value) -> Result<ClockConfig,String> {
+    let device = resolve_device_with_variant(&project.device_id, project.variant_id.as_deref())
+        .ok_or_else(|| format!("未找到器件: {}", project.device_id))?;
+    let graph = clock::graph::for_device(&device).ok_or("该器件没有时钟图")?;
+    graph.edit(&project.clock_config, &field, value)
+}
+
+#[tauri::command]
 fn auto_solve_clock(
     project: ProjectFile,
     require_usb_48mhz: bool,
 ) -> Result<ClockSolveResult, String> {
     let device = resolve_device_with_variant(&project.device_id, project.variant_id.as_deref())
         .ok_or_else(|| format!("未找到器件: {}", project.device_id))?;
+    if let Some(graph) = clock::graph::for_device(&device) {
+        return Ok(graph.solve(&project.clock_config, require_usb_48mhz, Some((&device, &project))));
+    }
     Ok(solve_clock(&device, &project.clock_config, require_usb_48mhz))
 }
 
@@ -297,6 +308,7 @@ pub fn run() {
             validate_current_project,
             run_auto_assign,
             evaluate_project_clock,
+            edit_clock_node,
             auto_solve_clock,
             get_resource_overview,
             preview_migration,
@@ -500,6 +512,11 @@ mod tests {
         let ce = evaluate_clock(&dev, &proj);
         assert!(!ce.hse_pin_conflicts.is_empty());
         assert!(ce.issues.iter().any(|i| i.target_pin_id.as_deref() == Some("PD0")));
+        let blocked = auto_solve_clock(proj.clone(), true).unwrap();
+        assert!(!blocked.found && blocked.message.contains("PD0"));
+        proj.clock_config.target_sysclk_mhz = 64.0;
+        let fallback = auto_solve_clock(proj, false).unwrap();
+        assert!(fallback.found && !fallback.config.hse_enabled);
     }
 
     #[test]
@@ -707,7 +724,7 @@ mod tests {
         for (part, max) in [("CH573F", 60.0), ("CH581F", 80.0), ("CH582M", 80.0),
                             ("CH583M", 80.0), ("CH591R", 80.0), ("CH592X", 80.0)] {
             let chip = resolve_device_with_variant(part, None).unwrap();
-            assert_eq!(chip.coverage.clock_model, ClockModel::WchBle);
+            assert_eq!(chip.coverage.clock_model, ClockModel::Graph);
             let mut cfg = default_clock_for_device(&chip);
             cfg.target_sysclk_mhz = max;
             let solution = solve_clock(&chip, &cfg, true);

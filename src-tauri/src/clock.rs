@@ -1,10 +1,10 @@
 use crate::models::*;
-mod wch_ble;
+pub mod graph;
 
 pub fn default_clock_for_device(device: &DeviceDefinition) -> ClockConfig {
     if let Some(spec) = &device.clock_spec {
-        if device.coverage.clock_model == ClockModel::WchBle {
-            return wch_ble::reset();
+        if let Some(graph) = graph::for_device(device) {
+            return graph.reset();
         }
         let mut cfg = ClockConfig {
             hse_enabled: false,
@@ -27,6 +27,7 @@ pub fn default_clock_for_device(device: &DeviceDefinition) -> ClockConfig {
             locked_nodes: vec![],
             target_sysclk_mhz: spec.max_sysclk_mhz,
             target_tolerance_pct: 1.0,
+            ..Default::default()
         };
         // Pick a sensible clean default via solver
         let solved = solve_clock(device, &cfg, false);
@@ -60,6 +61,7 @@ pub fn evaluate_clock(device: &DeviceDefinition, project: &ProjectFile) -> Clock
             suggestion: Some("可在引脚配置页继续完成引脚规划".into()),
         });
         return ClockEvaluation {
+            graph: None,
             coverage: device.coverage.clock_tree.clone(),
             nodes: vec![],
             issues,
@@ -68,8 +70,8 @@ pub fn evaluate_clock(device: &DeviceDefinition, project: &ProjectFile) -> Clock
         };
     };
 
-    if device.coverage.clock_model == ClockModel::WchBle {
-        return wch_ble::evaluate(device, spec, project);
+    if let Some(graph) = graph::for_device(device) {
+        return graph.evaluate(device, project);
     }
     let cfg = &project.clock_config;
 
@@ -712,6 +714,7 @@ pub fn evaluate_clock(device: &DeviceDefinition, project: &ProjectFile) -> Clock
         }
     }
     ClockEvaluation {
+        graph: None,
         coverage: device.coverage.clock_tree.clone(),
         nodes,
         issues,
@@ -736,8 +739,8 @@ pub fn solve_clock(
         };
     };
 
-    if device.coverage.clock_model == ClockModel::WchBle {
-        return wch_ble::solve(spec, current, require_usb_48mhz);
+    if let Some(graph) = graph::for_device(device) {
+        return graph.solve(current, require_usb_48mhz, None);
     }
     let target = current.target_sysclk_mhz.min(spec.max_sysclk_mhz).max(1.0);
     let tol = current.target_tolerance_pct.max(0.1);

@@ -954,40 +954,35 @@ pub fn auto_assign_pins(
             }
         }
 
-        if device.coverage.clock_model == ClockModel::WchBle && project.clock_config.lse_enabled {
-            if let Some(spec) = &device.clock_spec {
-                occupied_pins.extend(spec.lse_pins.iter().cloned());
-                used_instances.insert("OSC_LSE".into());
-            }
-        }
-
-        // Also if HSE is enabled in clock config, reserve HSE pins
-        if project.clock_config.hse_enabled {
-            if let Some(cspec) = &device.clock_spec {
-                for (i, pid) in cspec.hse_pins.iter().enumerate() {
-                    if !occupied_pins.contains(pid) {
-                        let sig = if i == 0 { "OSC_IN" } else { "OSC_OUT" };
-                        next_map.insert(
-                            pid.clone(),
-                            PinAssignment {
-                                pin_id: pid.clone(),
-                                signal: Some(sig.into()),
-                                peripheral_instance: Some("OSC_HSE".into()),
-                                peripheral_type: Some("OSC".into()),
-                                requirement_id: None,
-                                category: "crystal".into(),
-                                remap_group: None,
-                                net_name: format!("HSE_{}", sig),
-                                direction: "Alternate".into(),
-                                pull: "None".into(),
-                                speed: "High".into(),
-                                output_type: "PushPull".into(),
-                                notes: "时钟树外部主晶振自动保留".into(),
-                                locked: false,
-                            },
-                        );
-                        occupied_pins.insert(pid.clone());
-                        used_instances.insert("OSC_HSE".into());
+        // Reserve enabled oscillator pairs before allocating other peripherals.
+        if let Some(spec) = &device.clock_spec {
+            let cfg = &project.clock_config;
+            let lse = device.coverage.clock_model == ClockModel::Graph && cfg.lse_enabled;
+            for (enabled, pins, instance, signals) in [
+                (cfg.hse_enabled, &spec.hse_pins, "OSC_HSE", ["OSC_IN", "OSC_OUT"]),
+                (lse, &spec.lse_pins, "OSC_LSE", ["OSC32_IN", "OSC32_OUT"]),
+            ] {
+                if !enabled { continue; }
+                for (pid, sig) in pins.iter().zip(signals) {
+                    if occupied_pins.insert(pid.clone()) {
+                        let assignment = PinAssignment {
+                            pin_id: pid.clone(),
+                            signal: Some(sig.into()),
+                            peripheral_instance: Some(instance.into()),
+                            peripheral_type: Some("OSC".into()),
+                            requirement_id: None,
+                            category: "crystal".into(),
+                            remap_group: None,
+                            net_name: format!("{}_{}", &instance[4..], sig),
+                            direction: "Alternate".into(),
+                            pull: "None".into(),
+                            speed: "High".into(),
+                            output_type: "PushPull".into(),
+                            notes: "时钟树自动保留".into(),
+                            locked: false,
+                        };
+                        next_map.insert(pid.clone(), assignment);
+                        used_instances.insert(instance.into());
                     }
                 }
             }

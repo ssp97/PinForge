@@ -290,13 +290,15 @@ fn init_catalog() -> EmbeddedCatalog {
     let mut cache_map: HashMap<String, DeviceDefinition> = HashMap::new();
     let mut summaries: Vec<DeviceSummary> = Vec::with_capacity(curated.len() + raw_index.devices.len());
 
-    for dev in curated {
+    for mut dev in curated {
+        dev.coverage.clock_model = crate::clock::graph::model(&dev.part_number, dev.internal_mcu.as_deref());
         curated_ids.insert(dev.id.clone());
         summaries.push(summarize_device(&dev, None));
         cache_map.insert(dev.id.clone(), dev);
     }
 
-    for s in raw_index.devices {
+    for mut s in raw_index.devices {
+        s.coverage.clock_model = crate::clock::graph::model(&s.part_number, s.internal_mcu.as_deref());
         if !curated_ids.contains(&s.id) {
             summaries.push(s);
         }
@@ -360,7 +362,8 @@ fn ensure_shard_loaded(cat: &EmbeddedCatalog, shard_name: &str) {
         .collect();
 
     let mut cache = cat.cache.write().unwrap();
-    for cd in payload.devices {
+    for mut cd in payload.devices {
+        cd.coverage.clock_model = crate::clock::graph::model(&cd.part_number, cd.internal_mcu.as_deref());
         if cache.contains_key(&cd.id) {
             continue;
         }

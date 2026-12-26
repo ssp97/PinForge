@@ -11,7 +11,7 @@ export type MatchStatus =
   | "unverified";
 
 export interface DeviceCoverage {
-  clock_model: "generic" | "wch_ble";
+  clock_model: "generic" | "graph";
   package: CoverageLevel;
   pins: CoverageLevel;
   conflict_rules: CoverageLevel;
@@ -241,6 +241,8 @@ export interface PinAssignment {
 }
 
 export interface ClockConfig {
+  targets_hz?: Record<string, number>;
+  profile?: string;
   hse_enabled: boolean;
   hse_mhz: number;
   lse_enabled: boolean;
@@ -373,7 +375,44 @@ export interface ClockNodeEval {
   upstream: string[];
 }
 
+export type ClockValue = number | boolean | string;
+
+export interface ClockControl {
+  id: string;
+  kind: "osc" | "mux" | "mul" | "div" | "timer" | "output" | "gate";
+  inputs: string[];
+  label: string;
+  field: string;
+  tune: string;
+  unit: number;
+  hz: number;
+  max: number;
+  lock: string;
+  pins: string;
+  pin_ids: string[];
+  solve: boolean;
+  bypassed: boolean;
+  value: ClockValue | null;
+  values: ClockValue[];
+  allowed: ClockValue[];
+}
+
+export interface ClockGraph {
+  id: string;
+  system: string;
+  usb: string | null;
+  reference: string;
+  reset: ClockConfig;
+  controls: ClockControl[];
+  layout: {
+    size: [number, number];
+    positions: Record<string, [number, number]>;
+    routes?: Record<string, [number, number][]>;
+  };
+}
+
 export interface ClockEvaluation {
+  graph?: ClockGraph;
   coverage: CoverageLevel;
   nodes: ClockNodeEval[];
   issues: ValidationIssue[];

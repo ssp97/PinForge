@@ -6,6 +6,7 @@ import type {
   AutoAssignCandidate,
   CatalogIndexResponse,
   ClockEvaluation,
+  ClockConfig,
   ClockSolveResult,
   DeviceDefinition,
   DeviceEvaluation,
@@ -112,6 +113,9 @@ export const backend = {
 
   evaluateProjectClock: (project: ProjectFile) =>
     invoke<ClockEvaluation>("evaluate_project_clock", { project }),
+
+  editClockNode: (project: ProjectFile, field: string, value: string | number | boolean) =>
+    invoke<ClockConfig>("edit_clock_node", { project, field, value }),
 
   autoSolveClock: (project: ProjectFile, requireUsb48mhz: boolean) =>
     invoke<ClockSolveResult>("auto_solve_clock", { project, requireUsb48mhz }),

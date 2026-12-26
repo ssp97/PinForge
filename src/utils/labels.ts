@@ -88,5 +88,5 @@ export function pinCategoryColor(category: string): string {
 
 export function clockCoverageLabel(coverage: DeviceCoverage) {
   if (coverage.clock_tree !== "full") return COVERAGE_LABEL[coverage.clock_tree];
-  return coverage.clock_model === "wch_ble" ? "主时钟树" : "通用试算";
+  return coverage.clock_model === "graph" ? "主时钟树" : "通用试算";
 }

@@ -25,7 +25,8 @@ pub enum CoverageLevel {
 pub enum ClockModel {
     #[default]
     Generic,
-    WchBle,
+    #[serde(alias = "wch_ble")]
+    Graph,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -253,6 +254,11 @@ fn default_lse_khz() -> f64 {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClockConfig {
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub targets_hz: HashMap<String, f64>,
+    // New clock controls round-trip alongside legacy project fields.
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
     pub hse_enabled: bool,
     pub hse_mhz: f64,
     pub lse_enabled: bool,
@@ -283,6 +289,8 @@ pub struct ClockConfig {
 impl Default for ClockConfig {
     fn default() -> Self {
         Self {
+            targets_hz: HashMap::new(),
+            extra: HashMap::new(),
             hse_enabled: false,
             hse_mhz: 8.0,
             lse_enabled: false,
@@ -455,6 +463,8 @@ pub struct ClockNodeEval {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClockEvaluation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graph: Option<serde_json::Value>,
     pub coverage: CoverageLevel,
     pub nodes: Vec<ClockNodeEval>,
     pub issues: Vec<ValidationIssue>,

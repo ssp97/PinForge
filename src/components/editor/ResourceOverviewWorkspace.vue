@@ -23,7 +23,7 @@
         <div class="kpi-val" style="font-size: 16px">
           <span
             class="badge"
-            :class="store.resolvedDevice?.coverage.clock_model === 'wch_ble' && !store.clockEval?.issues.length ? 'badge-ok' : 'badge-warning'"
+            :class="store.resolvedDevice?.coverage.clock_model === 'graph' && !store.clockEval?.issues.length ? 'badge-ok' : 'badge-warning'"
           >
             {{ store.resolvedDevice ? clockCoverageLabel(store.resolvedDevice.coverage) : "时钟尚未验证" }}
           </span>

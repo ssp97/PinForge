@@ -34,14 +34,15 @@
             <Sparkles :size="13" />
             <span>Resolve Clock Issues / 自动求解</span>
           </button>
-          <label v-if="!isWchBle && !isStm32" class="usb-chk">
+          <label v-if="!graph && !isStm32" class="usb-chk">
             <input v-model="expandGeneric" type="checkbox" />
             <span>展开通用试算</span>
           </label>
-          <label v-if="!isWchBle && (expanded || hasUsb)" class="usb-chk">
+          <label v-if="graph ? usbAdjustable : (expanded || hasUsb)" class="usb-chk">
             <input v-model="solveRequireUsb" type="checkbox" />
             <span>约束 USB 48MHz</span>
           </label>
+          <ClockTargets v-if="graph" :graph="graph" :cfg="cfg" />
         </div>
 
         <div class="tb-group">
@@ -64,9 +65,9 @@
 
       <!-- Scrollable Schematic Viewport -->
       <div class="cmx-viewport">
-        <WchBleClockTree v-if="isWchBle" :zoom="zoom" :spec="device.clock_spec"
+        <ClockCanvas v-if="graph" :graph="graph" :zoom="zoom"
           :cfg="cfg" :nodes="clockEval.nodes" :highlighted="highlightedSet"
-          @select="selectNode" @target="solveForTargetFreq" @lock="toggleClockLock('PLLP')" />
+          @select="selectNode" @target="solveForTargetFreq" @lock="toggleClockLock" @edit="editGraph" />
         <div
           v-else
           class="cmx-sheet-scaler"
@@ -605,7 +606,7 @@
     <div v-if="solveModal" class="modal-backdrop">
       <div class="modal-card" style="width: 500px">
         <div class="modal-header">
-          <h3>{{ isWchBle ? "时钟树自动计算结果" : "通用时钟试算结果" }}</h3>
+          <h3>{{ graph ? "时钟树自动计算结果" : "通用时钟试算结果" }}</h3>
           <button class="btn-ghost btn-sm" @click="solveModal = null"><X :size="15" /></button>
         </div>
         <div class="modal-body">
@@ -630,7 +631,8 @@
 
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import WchBleClockTree from "./WchBleClockTree.vue";
+import ClockCanvas from "./ClockCanvas.vue";
+import ClockTargets from "./ClockTargets.vue";
 import {
   AlertTriangle,
   Lock,
@@ -647,6 +649,7 @@ import { backend } from "@/api/backend";
 import { useAppStore } from "@/stores/app";
 import type {
   ClockConfig,
+  ClockValue,
   ClockNodeEval,
   ClockSolveResult,
   DeviceDefinition,
@@ -659,7 +662,8 @@ const device = computed(() => store.resolvedDevice as DeviceDefinition);
 const project = computed(() => store.project as ProjectFile);
 const cfg = computed(() => project.value.clock_config);
 const clockEval = computed(() => store.clockEval);
-const isWchBle = computed(() => device.value.coverage.clock_model === "wch_ble");
+const graph = computed(() => clockEval.value?.graph);
+const usbAdjustable = computed(() => graph.value?.controls.some(n => n.id === graph.value?.usb && n.solve));
 const isStm32 = computed(() => (device.value.internal_mcu || device.value.part_number).startsWith("STM32"));
 
 const zoom = ref(1);
@@ -669,8 +673,9 @@ const sheetWidth = computed(() => expanded.value ? 1280 : 800);
 const sheetHeight = computed(() => expanded.value ? 690 : 268);
 const hasUsb = computed(() => device.value.peripherals.some(p => p.peripheral_type.startsWith("USB")));
 const solveRequireUsb = ref(hasUsb.value);
-const requireUsb = computed(() => isWchBle.value
-  ? !!device.value.clock_spec?.usb_requires_48mhz : (expanded.value || hasUsb.value) && solveRequireUsb.value);
+const requireUsb = computed(() => graph.value
+  ? !!graph.value.usb && (!usbAdjustable.value || solveRequireUsb.value)
+  : (expanded.value || hasUsb.value) && solveRequireUsb.value);
 const solveModal = ref<ClockSolveResult | null>(null);
 const hseConflictModal = ref<{
   conflicts: string[];
@@ -761,6 +766,43 @@ function isNodeLocked(name: string): boolean {
   return cfg.value.locked_nodes.includes(name);
 }
 
+// Apply oscillator reservations and parameters in a single undo snapshot.
+function applyConfig(p: ProjectFile, next: ClockConfig) {
+  p.clock_config = JSON.parse(JSON.stringify(next));
+  for (const n of graph.value?.controls ?? []) {
+    if (!n.pins || !n.field) continue;
+    const enabled = next[n.field as keyof ClockConfig];
+    n.pin_ids.forEach((pin, i) => {
+      const old = p.pin_assignments[pin];
+      if (old?.locked) return;
+      if (!enabled) {
+        if (old?.peripheral_instance === n.pins && old.category === "crystal" && (old.notes.startsWith("时钟树") || old.notes === "外部主晶振 (由时钟树启用)")) {
+          delete p.pin_assignments[pin];
+        }
+        return;
+      }
+      if (old && (old.category !== "idle" || old.signal)) return;
+      const sig = (n.pins === "OSC_LSE" ? "OSC32_" : "OSC_") + (i ? "OUT" : "IN");
+      p.pin_assignments[pin] = {
+        pin_id: pin, signal: sig, peripheral_instance: n.pins, peripheral_type: "OSC",
+        category: "crystal", net_name: n.id + "_" + sig, notes: "时钟树自动保留",
+        direction: "Alternate", pull: "None", speed: "High", output_type: "PushPull",
+        requirement_id: null, remap_group: null, locked: false,
+      };
+    });
+  }
+}
+
+async function editGraph(field: string, value: ClockValue) {
+  if (field === "hse_enabled") return requestToggleHse(Boolean(value));
+  try {
+    const next = await backend.editClockNode(project.value, field, value);
+    await store.commitProjectMutation("修改时钟参数 " + field, p => applyConfig(p, next));
+  } catch (err) {
+    store.notify(String(err), "error");
+  }
+}
+
 async function toggleClockLock(name: string) {
   await store.commitProjectMutation(`切换时钟节点 ${name} 锁定`, (proj) => {
     const arr = proj.clock_config.locked_nodes;
@@ -781,17 +823,17 @@ async function solveForTargetFreq(targetSysclk: number) {
   if (!Number.isFinite(targetSysclk) || targetSysclk <= 0) return;
   const spec = device.value.clock_spec;
   if (!spec) return;
-  const clamped = isWchBle.value ? targetSysclk : Math.min(targetSysclk, spec.max_sysclk_mhz);
+  const clamped = graph.value ? targetSysclk : Math.min(targetSysclk, spec.max_sysclk_mhz);
   const probeProj: ProjectFile = JSON.parse(JSON.stringify(project.value));
   probeProj.clock_config.target_sysclk_mhz = clamped;
   try {
     const res = await backend.autoSolveClock(probeProj, requireUsb.value);
     if (res.found) {
       await store.commitProjectMutation(`目标主频自动求解 (${res.actual_sysclk_mhz} MHz)`, (proj) => {
-        proj.clock_config = JSON.parse(JSON.stringify(res.config));
+        applyConfig(proj, res.config);
         proj.clock_config.target_sysclk_mhz = clamped;
       });
-      store.notify(`${isWchBle.value ? "HCLK" : "试算 SYSCLK"} = ${res.actual_sysclk_mhz} MHz`, "success");
+      store.notify(`${graph.value?.system ?? "试算 SYSCLK"} = ${res.actual_sysclk_mhz} MHz`, "success");
     } else {
       store.notify(res.message, "error");
     }
@@ -804,13 +846,17 @@ async function resetClockToDefault() {
   const spec = device.value.clock_spec;
   if (!spec) return;
   const probeProj: ProjectFile = JSON.parse(JSON.stringify(project.value));
-  probeProj.clock_config.target_sysclk_mhz = isWchBle.value ? 6.4 : spec.max_sysclk_mhz;
-  if (isWchBle.value) probeProj.clock_config.lse_enabled = false;
+  if (graph.value) {
+    const reset = graph.value.reset;
+    await store.commitProjectMutation("重置时钟树", p => applyConfig(p, reset));
+    return;
+  }
+  probeProj.clock_config.target_sysclk_mhz = spec.max_sysclk_mhz;
   probeProj.clock_config.locked_nodes = [];
   const res = await backend.autoSolveClock(probeProj, false);
   if (res.found) {
     await store.commitProjectMutation("重置时钟树为默认合法配置", (proj) => {
-      proj.clock_config = JSON.parse(JSON.stringify(res.config));
+      applyConfig(proj, res.config);
     });
     store.notify("已重置为默认合法时钟配置", "success");
   }
@@ -827,7 +873,7 @@ async function requestToggleHse(enable: boolean) {
 
     for (const pid of spec.hse_pins) {
       const a = project.value.pin_assignments[pid];
-      if (a && a.signal && !(a.category === "crystal" && a.peripheral_instance === "OSC_HSE")) {
+      if (a && (a.signal || a.locked || a.category !== "idle") && !(a.category === "crystal" && a.peripheral_instance === "OSC_HSE")) {
         if (!firstConflictPin) firstConflictPin = pid;
         if (a.locked) hasLocked = true;
         conflicts.push(
@@ -862,6 +908,7 @@ async function commitEnableHse() {
   await store.commitProjectMutation("启用外部主晶振 HSE 并占用晶振引脚", (proj) => {
     proj.clock_config.hse_enabled = true;
     spec.hse_pins.forEach((pid, idx) => {
+      if (proj.pin_assignments[pid]?.locked) return;
       const sig = idx === 0 ? "OSC_IN" : "OSC_OUT";
       proj.pin_assignments[pid] = {
         pin_id: pid,
@@ -876,7 +923,7 @@ async function commitEnableHse() {
         pull: "None",
         speed: "High",
         output_type: "PushPull",
-        notes: "外部主晶振 (由时钟树启用)",
+        notes: "时钟树自动保留",
         locked: false,
       };
     });
@@ -899,6 +946,15 @@ function jumpToConflictPin() {
 async function confirmDisableHse() {
   const spec = device.value.clock_spec;
   hseDisableModal.value = null;
+  if (graph.value) {
+    try {
+      const next = await backend.editClockNode(project.value, "hse_enabled", false);
+      await store.commitProjectMutation("关闭 HSE", p => applyConfig(p, next));
+    } catch (err) {
+      store.notify(String(err), "error");
+    }
+    return;
+  }
   await store.commitProjectMutation("关闭外部主晶振 HSE 并释放晶振引脚", (proj) => {
     proj.clock_config.hse_enabled = false;
     if (proj.clock_config.pll_source === "HSE") proj.clock_config.pll_source = "HSI";
@@ -929,7 +985,7 @@ async function applyClockSolve() {
   const nextCfg = solveModal.value.config;
   solveModal.value = null;
   await store.commitProjectMutation("应用自动计算时钟方案", (proj) => {
-    proj.clock_config = JSON.parse(JSON.stringify(nextCfg));
+    applyConfig(proj, nextCfg);
   });
   store.notify("已应用时钟树自动求解结果", "success");
 }
