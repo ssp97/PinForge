@@ -45,6 +45,18 @@
           <!-- Hardware Peripherals -->
           <div class="tree-section">
             <div class="tree-sec-title">器件外设实例</div>
+            <div v-if="device.coverage.pins === 'missing'" class="missing-pins-notice">
+              <AlertTriangle :size="15" />
+              <div>
+                <strong>上游暂未收录外设引脚复用表</strong>
+                <p>
+                  当前型号（{{ device.part_number }}）在 {{ device.data_source }} 中暂无引脚复用映射，仅可进行通用 GPIO 占位与规格参考。
+                </p>
+                <p>
+                  如需完整外设引脚分配，请更换为已收录复用表的型号（如 CH32V003 / V203 / V307 / X035 / L103 / M030 / H4 或 STM32 系列）。
+                </p>
+              </div>
+            </div>
             <div v-for="spec in filteredPeripherals" :key="spec.instance" class="periph-block">
               <div class="periph-head" @click="toggleExpand(spec.instance)">
                 <span class="mono fw-600">{{ spec.instance }}</span>
@@ -89,9 +101,25 @@
           :conflict-pin-ids="conflictPinIds"
           @select-pin="store.selectedPinId = $event"
           @pin-click="handlePinClick"
+          @pin-context-menu="openPinContextMenu"
+          @close-context-menu="closeContextMenu"
           @drop-signal="handleSignalDrop"
         />
       </section>
+
+      <!-- CubeMX-style Right-Click Pin Function Context Menu -->
+      <PinContextMenu
+        :visible="ctxMenu.visible"
+        :x="ctxMenu.x"
+        :y="ctxMenu.y"
+        :pin="ctxMenuPin"
+        :assignments="project.pin_assignments"
+        @close="closeContextMenu"
+        @select-reset="handleContextReset"
+        @select-function="handleContextSelectFunction"
+        @toggle-lock="toggleLockByPinId"
+        @update-net-name="updateNetNameByPinId"
+      />
 
       <!-- Right Collapsible Pin Inspector -->
       <aside v-if="store.showRightPanel" class="right-panel">
@@ -103,7 +131,7 @@
         </div>
 
         <div v-if="!selectedPin" class="inspector-empty">
-          点击封装图中的任意引脚，查看和编辑复用功能、电气属性、网络名与锁定状态。
+          左键点击封装图中的引脚查看属性，右键引脚可快速选择复用功能与 GPIO 模式。
         </div>
 
         <div v-else class="inspector-body">
@@ -163,16 +191,25 @@
                 :disabled="Boolean(currentAssignment?.locked)"
                 @change="onSelectPinFunction(($event.target as HTMLSelectElement).value)"
               >
-                <option value="">空闲（未分配）</option>
-                <option
-                  v-for="fn in selectedPin.functions"
-                  :key="funcKey(fn)"
-                  :value="funcKey(fn)"
-                >
-                  {{ fn.peripheral_instance === "GPIO" ? "GPIO（通用输入输出）" : `${fn.peripheral_instance}.${fn.signal}` }}
-                  {{ fn.remap_group ? ` [${fn.remap_group}]` : "" }}
-                  {{ fn.note ? ` · ${fn.note}` : "" }}
-                </option>
+                <option value="">Reset_State（空闲未分配）</option>
+                <optgroup v-if="selectedPeripheralOptions.length > 0" label="外设复用功能">
+                  <option
+                    v-for="opt in selectedPeripheralOptions"
+                    :key="opt.key"
+                    :value="opt.key"
+                  >
+                    {{ opt.label }}{{ opt.hint ? ` [${opt.hint}]` : "" }}
+                  </option>
+                </optgroup>
+                <optgroup v-if="selectedGpioOptions.length > 0" label="GPIO 模式">
+                  <option
+                    v-for="opt in selectedGpioOptions"
+                    :key="opt.key"
+                    :value="opt.key"
+                  >
+                    {{ opt.label }} ({{ opt.hint }})
+                  </option>
+                </optgroup>
               </select>
               <div v-if="currentAssignment?.locked" class="field-hint">
                 引脚已锁定，自动分配和其他外设均不会改动此脚；如需修改请先取消锁定。
@@ -450,11 +487,19 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref } from "vue";
+import { computed, reactive, ref, watch } from "vue";
 import { AlertTriangle, Lock, Wand2, X } from "lucide-vue-next";
 import { backend } from "@/api/backend";
 import PackageSvgCanvas from "@/components/editor/PackageSvgCanvas.vue";
+import PinContextMenu from "@/components/editor/PinContextMenu.vue";
 import { useAppStore } from "@/stores/app";
+import {
+  buildGpioModeOptions,
+  buildPeripheralFunctionOptions,
+  canEditPin,
+  resolveEffectiveAssignmentKey,
+  type PinMenuFunctionOption,
+} from "@/utils/pinFunctions";
 import type {
   AlternateFunction,
   AssignmentPrefs,
@@ -475,6 +520,44 @@ const treeQuery = ref("");
 const expandedPeriphs = reactive<Record<string, boolean>>({});
 const activeSignal = ref<{ instance: string; signal: string; peripheralType: string } | null>(null);
 const probFilter = ref<"all" | "error" | "warning" | "info">("all");
+
+// Right-click Pin Context Menu state
+const ctxMenu = reactive<{
+  visible: boolean;
+  pinId: string | null;
+  x: number;
+  y: number;
+}>({
+  visible: false,
+  pinId: null,
+  x: 0,
+  y: 0,
+});
+
+const ctxMenuPin = computed<PinDefinition | null>(() => {
+  if (!ctxMenu.pinId) return null;
+  return device.value.pins.find((p) => p.id === ctxMenu.pinId) || null;
+});
+
+function openPinContextMenu(payload: { pinId: string; clientX: number; clientY: number }) {
+  store.selectedPinId = payload.pinId;
+  activeSignal.value = null;
+  ctxMenu.pinId = payload.pinId;
+  ctxMenu.x = payload.clientX;
+  ctxMenu.y = payload.clientY;
+  ctxMenu.visible = true;
+}
+
+function closeContextMenu() {
+  ctxMenu.visible = false;
+}
+
+watch(
+  () => [device.value?.id, store.activeEditorTab],
+  () => {
+    closeContextMenu();
+  }
+);
 
 // Auto-assign modal state
 const showAutoModal = ref(false);
@@ -578,21 +661,24 @@ const currentAssignment = computed<PinAssignment | null>(() => {
 
 const canEditSelectedPin = computed(() => {
   const p = selectedPin.value;
-  if (!p) return false;
-  return !p.internal_use && !p.unrouted && (p.kind === "gpio" || p.kind === "clock");
+  return p ? canEditPin(p) : false;
 });
 
-function funcKey(fn: AlternateFunction): string {
-  return `${fn.peripheral_instance}|${fn.signal}|${fn.remap_group || ""}`;
-}
+const selectedPeripheralOptions = computed(() =>
+  selectedPin.value ? buildPeripheralFunctionOptions(selectedPin.value) : []
+);
+
+const selectedGpioOptions = computed(() =>
+  selectedPin.value ? buildGpioModeOptions(selectedPin.value) : []
+);
 
 const currentFunctionKey = computed(() => {
-  const a = currentAssignment.value;
-  if (!a || !a.signal || !a.peripheral_instance) return "";
-  return `${a.peripheral_instance}|${a.signal}|${a.remap_group || ""}`;
+  if (!selectedPin.value) return "";
+  return resolveEffectiveAssignmentKey(selectedPin.value, currentAssignment.value);
 });
 
 function handlePinClick(pinId: string) {
+  closeContextMenu();
   store.selectedPinId = pinId;
   if (!activeSignal.value) return;
 
@@ -648,7 +734,11 @@ function findAlternativesForFunction(fn: AlternateFunction, excludePinId: string
   return list.slice(0, 6);
 }
 
-async function attemptAssignPin(pin: PinDefinition, fn: AlternateFunction) {
+async function attemptAssignPin(
+  pin: PinDefinition,
+  fn: AlternateFunction,
+  opts?: { allowReplaceUnlocked?: boolean; defaultDirection?: string }
+) {
   if (pin.internal_use) {
     store.notify(pin.internal_use, "error");
     return;
@@ -659,10 +749,11 @@ async function attemptAssignPin(pin: PinDefinition, fn: AlternateFunction) {
   }
 
   const existing = project.value.pin_assignments[pin.id];
-  if (
+  const samePinDifferentFunc =
     existing?.signal &&
-    (existing.peripheral_instance !== fn.peripheral_instance || existing.signal !== fn.signal)
-  ) {
+    (existing.peripheral_instance !== fn.peripheral_instance || existing.signal !== fn.signal);
+
+  if (samePinDifferentFunc && (existing.locked || !opts?.allowReplaceUnlocked)) {
     const existingLabel = `${existing.peripheral_instance || "GPIO"}.${existing.signal}${
       existing.net_name ? ` (${existing.net_name})` : ""
     }${existing.locked ? " [已锁定]" : ""}`;
@@ -727,34 +818,113 @@ async function attemptAssignPin(pin: PinDefinition, fn: AlternateFunction) {
     }
   }
 
-  await commitSinglePinAssign(pin, fn);
+  // Check if the same non-GPIO signal is already assigned to another pin
+  let moveFromPinId: string | null = null;
+  if (fn.peripheral_instance !== "GPIO") {
+    for (const [otherPid, otherAssign] of Object.entries(project.value.pin_assignments)) {
+      if (otherPid === pin.id) continue;
+      if (
+        otherAssign.peripheral_instance === fn.peripheral_instance &&
+        otherAssign.signal === fn.signal
+      ) {
+        if (otherAssign.locked) {
+          conflictDialog.value = {
+            pinId: otherPid,
+            existingDesc: `${otherAssign.peripheral_instance}.${otherAssign.signal} [已锁定]`,
+            requestedDesc: `${pin.id} ← ${fn.peripheral_instance}.${fn.signal}`,
+            reason: `信号 ${fn.peripheral_instance}.${fn.signal} 已锁定在引脚 ${otherPid}，无法迁移至 ${pin.id}。`,
+            canOverwriteUnlocked: false,
+            requestedFn: fn,
+            alternatives: [],
+          };
+          return;
+        }
+        moveFromPinId = otherPid;
+        break;
+      }
+    }
+  }
+
+  await commitSinglePinAssign(pin, fn, {
+    defaultDirection: opts?.defaultDirection,
+    moveFromPinId,
+  });
 }
 
-async function commitSinglePinAssign(pin: PinDefinition, fn: AlternateFunction) {
-  await store.commitProjectMutation(
-    `分配 ${pin.id} 为 ${fn.peripheral_instance}.${fn.signal}`,
-    (proj) => {
-      proj.pin_assignments[pin.id] = {
-        pin_id: pin.id,
-        signal: fn.signal,
-        peripheral_instance: fn.peripheral_instance,
-        peripheral_type: fn.peripheral_type,
-        requirement_id:
-          proj.requirements.find((r) => r.peripheral_type === fn.peripheral_type)?.id || null,
-        category: pin.is_strapping ? "risk" : fn.category,
-        remap_group: fn.remap_group,
-        net_name:
-          proj.pin_assignments[pin.id]?.net_name ||
-          (fn.peripheral_instance === "GPIO" ? `GPIO_${pin.id}` : `${fn.peripheral_instance}_${fn.signal}`),
-        direction: fn.peripheral_instance === "GPIO" ? "Output" : "Alternate",
-        pull: fn.peripheral_type === "I2C" ? "PullUp" : "None",
-        speed: "High",
-        output_type: fn.peripheral_type === "I2C" ? "OpenDrain" : "PushPull",
-        notes: proj.pin_assignments[pin.id]?.notes || "",
-        locked: false,
-      };
+async function commitSinglePinAssign(
+  pin: PinDefinition,
+  fn: AlternateFunction,
+  opts?: { defaultDirection?: string; moveFromPinId?: string | null }
+) {
+  const isGpio = fn.peripheral_instance === "GPIO";
+  const resolvedDirection =
+    opts?.defaultDirection ||
+    (isGpio
+      ? fn.signal === "GPIO_Input" || fn.signal.startsWith("GPIO_EXTI")
+        ? "Input"
+        : fn.signal === "GPIO_Analog"
+          ? "Analog"
+          : "Output"
+      : "Alternate");
+
+  const defaultNetName = isGpio
+    ? `GPIO_${pin.id}`
+    : `${fn.peripheral_instance}_${fn.signal}`;
+
+  const label = opts?.moveFromPinId
+    ? `将 ${fn.peripheral_instance}.${fn.signal} 从 ${opts.moveFromPinId} 切换至 ${pin.id}`
+    : isGpio
+      ? `配置 ${pin.id} 为 ${fn.signal}`
+      : `分配 ${pin.id} 为 ${fn.peripheral_instance}.${fn.signal}`;
+
+  await store.commitProjectMutation(label, (proj) => {
+    const prevOnPin = proj.pin_assignments[pin.id];
+    let inheritedNet = prevOnPin?.net_name || "";
+    let inheritedNotes = prevOnPin?.notes || "";
+
+    // If switching from an auto-generated net name of a previous function, refresh to the new default
+    if (prevOnPin?.signal) {
+      const prevAutoNet =
+        prevOnPin.peripheral_instance === "GPIO"
+          ? `GPIO_${pin.id}`
+          : `${prevOnPin.peripheral_instance}_${prevOnPin.signal}`;
+      if (inheritedNet === prevAutoNet) {
+        inheritedNet = "";
+      }
     }
-  );
+
+    if (opts?.moveFromPinId && proj.pin_assignments[opts.moveFromPinId]) {
+      const moved = proj.pin_assignments[opts.moveFromPinId];
+      if (!inheritedNet && moved.net_name) inheritedNet = moved.net_name;
+      if (!inheritedNotes && moved.notes) inheritedNotes = moved.notes;
+      delete proj.pin_assignments[opts.moveFromPinId];
+    }
+
+    proj.pin_assignments[pin.id] = {
+      pin_id: pin.id,
+      signal: fn.signal,
+      peripheral_instance: fn.peripheral_instance,
+      peripheral_type: fn.peripheral_type,
+      requirement_id:
+        proj.requirements.find((r) => r.peripheral_type === fn.peripheral_type)?.id || null,
+      category: pin.is_strapping ? "risk" : fn.category,
+      remap_group: fn.remap_group,
+      net_name: inheritedNet || defaultNetName,
+      direction: resolvedDirection,
+      pull: fn.peripheral_type === "I2C" ? "PullUp" : "None",
+      speed: isGpio ? "Low" : "High",
+      output_type: fn.peripheral_type === "I2C" ? "OpenDrain" : "PushPull",
+      notes: inheritedNotes,
+      locked: false,
+    };
+  });
+
+  if (opts?.moveFromPinId) {
+    store.notify(
+      `已将 ${fn.peripheral_instance}.${fn.signal} 从 ${opts.moveFromPinId} 切换至 ${pin.id}（可 Ctrl+Z 撤销）`,
+      "info"
+    );
+  }
 }
 
 async function applyGroupRemap() {
@@ -809,25 +979,51 @@ async function applyConflictAlternative(alt: { pinId: string; fn: AlternateFunct
   }
 }
 
+async function handleContextReset(pinId: string) {
+  const existing = project.value.pin_assignments[pinId];
+  if (!existing || !existing.signal) return;
+  if (existing.locked) {
+    store.notify(`引脚 ${pinId} 已锁定，请先解锁再释放`, "error");
+    return;
+  }
+  await store.commitProjectMutation(`释放引脚 ${pinId}`, (proj) => {
+    delete proj.pin_assignments[pinId];
+  });
+}
+
+async function handleContextSelectFunction(payload: {
+  pinId: string;
+  option: PinMenuFunctionOption;
+}) {
+  const pin = device.value.pins.find((p) => p.id === payload.pinId);
+  if (!pin) return;
+  await attemptAssignPin(pin, payload.option.fn, {
+    allowReplaceUnlocked: true,
+    defaultDirection: payload.option.defaultDirection,
+  });
+}
+
 async function onSelectPinFunction(key: string) {
   if (!selectedPin.value) return;
   const pin = selectedPin.value;
   if (!key) {
-    await store.commitProjectMutation(`释放引脚 ${pin.id}`, (proj) => {
-      delete proj.pin_assignments[pin.id];
-    });
+    await handleContextReset(pin.id);
     return;
   }
-  const fn = pin.functions.find((f) => funcKey(f) === key);
-  if (fn) {
-    await attemptAssignPin(pin, fn);
+  const allOptions = [...selectedPeripheralOptions.value, ...selectedGpioOptions.value];
+  const opt = allOptions.find((o) => o.key === key);
+  if (opt) {
+    await attemptAssignPin(pin, opt.fn, {
+      allowReplaceUnlocked: true,
+      defaultDirection: opt.defaultDirection,
+    });
   }
 }
 
-async function toggleLockPin() {
-  if (!selectedPin.value || !currentAssignment.value) return;
-  const pid = selectedPin.value.id;
-  const nextLocked = !currentAssignment.value.locked;
+async function toggleLockByPinId(pid: string) {
+  const existing = project.value.pin_assignments[pid];
+  if (!existing) return;
+  const nextLocked = !existing.locked;
   await store.commitProjectMutation(
     nextLocked ? `锁定引脚 ${pid}` : `解锁引脚 ${pid}`,
     (proj) => {
@@ -838,6 +1034,20 @@ async function toggleLockPin() {
   );
 }
 
+async function toggleLockPin() {
+  if (!selectedPin.value) return;
+  await toggleLockByPinId(selectedPin.value.id);
+}
+
+async function updateNetNameByPinId(payload: { pinId: string; netName: string }) {
+  if (!project.value.pin_assignments[payload.pinId]) return;
+  await store.commitProjectMutation(`更新引脚 ${payload.pinId} 网络名`, (proj) => {
+    if (proj.pin_assignments[payload.pinId]) {
+      proj.pin_assignments[payload.pinId].net_name = payload.netName;
+    }
+  });
+}
+
 async function updatePinField(
   field: "net_name" | "direction" | "pull" | "speed" | "output_type" | "notes",
   value: string
@@ -845,8 +1055,20 @@ async function updatePinField(
   if (!selectedPin.value) return;
   const pid = selectedPin.value.id;
   await store.commitProjectMutation(`更新引脚 ${pid} 属性`, (proj) => {
-    if (proj.pin_assignments[pid]) {
-      proj.pin_assignments[pid][field] = value;
+    const a = proj.pin_assignments[pid];
+    if (a) {
+      a[field] = value;
+      // Keep GPIO_Input / GPIO_Output / GPIO_Analog signal in sync when direction changes
+      if (
+        field === "direction" &&
+        a.peripheral_instance === "GPIO" &&
+        a.signal &&
+        !a.signal.startsWith("GPIO_EXTI")
+      ) {
+        if (value === "Input") a.signal = "GPIO_Input";
+        else if (value === "Output") a.signal = "GPIO_Output";
+        else if (value === "Analog") a.signal = "GPIO_Analog";
+      }
     }
   });
 }
@@ -1003,6 +1225,23 @@ defineExpose({ openAutoAssign, getSvgMarkup });
   border-radius: var(--radius-sm);
   margin-bottom: 6px;
   overflow: hidden;
+}
+
+.missing-pins-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--radius-md);
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  color: #92400e;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.missing-pins-notice p {
+  margin: 4px 0 0;
 }
 
 .periph-head {

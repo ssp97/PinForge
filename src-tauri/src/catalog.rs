@@ -541,9 +541,11 @@ fn build_ch32v307() -> DeviceDefinition {
     add_af(&mut pins, "PD8", af("TX", "USART3", "UART", "peripheral", Some("USART3_REMAP"), Some("整组重映射")));
     add_af(&mut pins, "PD9", af("RX", "USART3", "UART", "peripheral", Some("USART3_REMAP"), Some("整组重映射")));
 
-    // I2C1 (PB8/PB9 remap) & I2C2 (PB10/PB11)
-    add_af(&mut pins, "PB8", af("SCL", "I2C1", "I2C", "peripheral", Some("I2C1_REMAP"), None));
-    add_af(&mut pins, "PB9", af("SDA", "I2C1", "I2C", "peripheral", Some("I2C1_REMAP"), None));
+    // I2C1 (PB6/PB7 default, PB8/PB9 remap) & I2C2 (PB10/PB11)
+    add_af(&mut pins, "PB6", af("SCL", "I2C1", "I2C", "peripheral", Some("I2C1_DEFAULT"), None));
+    add_af(&mut pins, "PB7", af("SDA", "I2C1", "I2C", "peripheral", Some("I2C1_DEFAULT"), None));
+    add_af(&mut pins, "PB8", af("SCL", "I2C1", "I2C", "peripheral", Some("I2C1_REMAP"), Some("整组重映射")));
+    add_af(&mut pins, "PB9", af("SDA", "I2C1", "I2C", "peripheral", Some("I2C1_REMAP"), Some("整组重映射")));
     add_af(&mut pins, "PB10", af("SCL", "I2C2", "I2C", "peripheral", None, None));
     add_af(&mut pins, "PB11", af("SDA", "I2C2", "I2C", "peripheral", None, None));
 
@@ -618,6 +620,34 @@ fn build_ch32v307() -> DeviceDefinition {
         },
     ];
 
+    let mut usart3 = pspec("USART3", "UART", &["tx_rx"], vec![sig("TX", true), sig("RX", true)], false, None, None, None);
+    usart3.remap_groups = vec![
+        RemapGroupSpec {
+            group_id: "USART3_DEFAULT".into(),
+            label: "默认映射 (PB10 / PB11)".into(),
+            pins: HashMap::from([("TX".into(), "PB10".into()), ("RX".into(), "PB11".into())]),
+        },
+        RemapGroupSpec {
+            group_id: "USART3_REMAP".into(),
+            label: "完全重映射 (PD8 / PD9)".into(),
+            pins: HashMap::from([("TX".into(), "PD8".into()), ("RX".into(), "PD9".into())]),
+        },
+    ];
+
+    let mut i2c1 = pspec("I2C1", "I2C", &["master", "slave"], vec![sig("SCL", true), sig("SDA", true)], false, None, None, None);
+    i2c1.remap_groups = vec![
+        RemapGroupSpec {
+            group_id: "I2C1_DEFAULT".into(),
+            label: "默认映射 (PB6 / PB7，与 USBHS 冲突)".into(),
+            pins: HashMap::from([("SCL".into(), "PB6".into()), ("SDA".into(), "PB7".into())]),
+        },
+        RemapGroupSpec {
+            group_id: "I2C1_REMAP".into(),
+            label: "重映射 (PB8 / PB9)".into(),
+            pins: HashMap::from([("SCL".into(), "PB8".into()), ("SDA".into(), "PB9".into())]),
+        },
+    ];
+
     let peripherals = vec![
         pspec("USBHS1", "USB_HS", &["host", "device", "builtin_phy", "hs"], vec![sig("DP", true), sig("DM", true)], true, Some(48.0), Some(0.25), Some("仅 1 路内置 PHY 的 USB HS")),
         pspec("USBFS1", "USB_FS", &["host", "device", "builtin_phy", "fs"], vec![sig("DP", true), sig("DM", true)], true, Some(48.0), Some(0.25), Some("全速 12Mbps USB OTG")),
@@ -625,8 +655,8 @@ fn build_ch32v307() -> DeviceDefinition {
         pspec("SDIO1", "SDIO", &["4bit", "1bit"], vec![sig("CMD", true), sig("CLK", true), sig("D0", true), sig_mode("D1", true, "4bit"), sig_mode("D2", true, "4bit"), sig_mode("D3", true, "4bit")], false, None, None, None),
         usart1,
         usart2,
-        pspec("USART3", "UART", &["tx_rx"], vec![sig("TX", true), sig("RX", true)], false, None, None, None),
-        pspec("I2C1", "I2C", &["master", "slave"], vec![sig("SCL", true), sig("SDA", true)], false, None, None, None),
+        usart3,
+        i2c1,
         pspec("I2C2", "I2C", &["master", "slave"], vec![sig("SCL", true), sig("SDA", true)], false, None, None, None),
         spi1,
         pspec("SPI2", "SPI", &["master", "slave"], vec![sig("SCK", true), sig("MISO", true), sig("MOSI", true)], false, None, None, None),

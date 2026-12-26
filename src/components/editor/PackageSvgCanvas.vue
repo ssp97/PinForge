@@ -7,6 +7,7 @@
     @mousemove="onMouseMove"
     @mouseup="onMouseUp"
     @mouseleave="onMouseUp"
+    @contextmenu.prevent="emit('close-context-menu')"
   >
     <!-- Module View Switcher (Section 4) -->
     <div v-if="device.category !== 'mcu_soc'" class="module-bar" @mousedown.stop>
@@ -74,6 +75,7 @@
             :key="pin.id"
             :class="{ selected: store.selectedPinId === pin.id }"
             @click="emit('select-pin', pin.id)"
+            @contextmenu.prevent.stop="onPinContextMenu($event, pin.id)"
           >
             <td class="mono">{{ pin.unrouted ? "未引出" : pin.physical_pin }}</td>
             <td class="mono">{{ pin.internal_mcu_pin || pin.gpio_name }}</td>
@@ -81,7 +83,7 @@
             <td>{{ pin.internal_use || "—" }}</td>
             <td class="mono">
               <template v-if="effectiveAssignments[pin.id]?.signal">
-                {{ effectiveAssignments[pin.id]?.peripheral_instance }}.{{ effectiveAssignments[pin.id]?.signal }}
+                {{ formatAssignedFunctionShort(effectiveAssignments[pin.id]!) }}
                 <span v-if="effectiveAssignments[pin.id]?.net_name" class="net-tag">
                   [{{ effectiveAssignments[pin.id]?.net_name }}]
                 </span>
@@ -218,6 +220,7 @@
             :key="ball.pin.id"
             class="pin-group"
             @click.stop="emit('pin-click', ball.pin.id)"
+            @contextmenu.prevent.stop="onPinContextMenu($event, ball.pin.id)"
             @dragover.prevent="onPinDragOver($event, ball.pin.id)"
             @drop.prevent="onPinDrop($event, ball.pin.id)"
           >
@@ -394,9 +397,11 @@
           :key="item.pin.id"
           class="pin-group"
           @click.stop="emit('pin-click', item.pin.id)"
+          @contextmenu.prevent.stop="onPinContextMenu($event, item.pin.id)"
           @dragover.prevent="onPinDragOver($event, item.pin.id)"
           @drop.prevent="onPinDrop($event, item.pin.id)"
         >
+          <title>{{ item.pin.physical_pin }} · {{ formatPinLabel(item.pin) }}（右键选择功能）</title>
           <!-- Candidate highlight halo when picking/dragging a signal -->
           <rect
             v-if="candidateState(item.pin.id)"
@@ -511,6 +516,7 @@
             :key="up.id"
             class="pin-group"
             @click.stop="emit('pin-click', up.id)"
+            @contextmenu.prevent.stop="onPinContextMenu($event, up.id)"
           >
             <rect
               :x="-bodyW / 2 + 20 + idx * 54"
@@ -558,6 +564,7 @@ import { Maximize2, RotateCw, ZoomIn, ZoomOut } from "lucide-vue-next";
 import { useAppStore } from "@/stores/app";
 import type { DeviceDefinition, PinAssignment, PinDefinition } from "@/types/pinforge";
 import { pinCategoryColor } from "@/utils/labels";
+import { formatAssignedFunctionShort } from "@/utils/pinFunctions";
 
 const props = defineProps<{
   device: DeviceDefinition;
@@ -570,6 +577,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: "select-pin", pinId: string): void;
   (e: "pin-click", pinId: string): void;
+  (e: "pin-context-menu", payload: { pinId: string; clientX: number; clientY: number }): void;
+  (e: "close-context-menu"): void;
   (e: "drop-signal", payload: { pinId: string; instance: string; signal: string; peripheralType: string }): void;
 }>();
 
@@ -715,6 +724,10 @@ function formatBgaBallText(pin: PinDefinition): string {
     if (a.peripheral_instance && a.peripheral_instance !== "GPIO") {
       return `${a.peripheral_instance.replace(/^USART/, "U").replace(/^USB_OTG_/, "U")}`.slice(0, 6);
     }
+    if (a.signal === "GPIO_Input") return "IN";
+    if (a.signal === "GPIO_Output") return "OUT";
+    if (a.signal === "GPIO_Analog") return "ANA";
+    if (a.signal.startsWith("GPIO_EXTI")) return a.signal.replace("GPIO_", "").slice(0, 6);
     return "GPIO";
   }
   return pin.gpio_name.slice(0, 5);
@@ -862,11 +875,7 @@ function formatPinLabel(pin: PinDefinition): string {
   const a = effectiveAssignments.value[pin.id];
   if (a && a.signal) {
     if (showFunc.value) {
-      const fn =
-        a.peripheral_instance && a.peripheral_instance !== "GPIO"
-          ? `${a.peripheral_instance}.${a.signal}`
-          : "GPIO";
-      parts.push(fn);
+      parts.push(formatAssignedFunctionShort(a));
     }
     if (showNet.value && a.net_name) {
       parts.push(`(${a.net_name})`);
@@ -907,11 +916,13 @@ let lastX = 0;
 let lastY = 0;
 
 function onWheel(e: WheelEvent) {
+  emit("close-context-menu");
   const delta = e.deltaY < 0 ? 0.1 : -0.1;
   zoomBy(delta);
 }
 
 function zoomBy(delta: number) {
+  emit("close-context-menu");
   store.canvasZoom = Math.min(2.6, Math.max(0.28, +(store.canvasZoom + delta).toFixed(2)));
 }
 
@@ -944,11 +955,23 @@ watch(
 );
 
 function rotate90() {
+  emit("close-context-menu");
   store.canvasRotation = (store.canvasRotation + 90) % 360;
+}
+
+function onPinContextMenu(e: MouseEvent, pinId: string) {
+  dragging.value = false;
+  emit("pin-context-menu", {
+    pinId,
+    clientX: e.clientX,
+    clientY: e.clientY,
+  });
 }
 
 function onMouseDown(e: MouseEvent) {
   if (viewMode.value === "mapping_table") return;
+  if (e.button !== 0) return;
+  emit("close-context-menu");
   dragging.value = true;
   lastX = e.clientX;
   lastY = e.clientY;

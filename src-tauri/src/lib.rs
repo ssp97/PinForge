@@ -624,4 +624,92 @@ mod tests {
         let f407 = evals.iter().find(|e| e.device_id == "stm32f407vgt6").unwrap();
         assert_eq!(f407.status, MatchStatus::Unsatisfiable);
     }
+
+    #[test]
+    fn test_wch_pin_allocation_integrity() {
+        let idx = db_catalog_index();
+        let wch_summaries: Vec<_> = idx
+            .devices
+            .iter()
+            .filter(|d| d.vendor.contains("WCH"))
+            .collect();
+        assert!(wch_summaries.len() > 130);
+
+        for sum in &wch_summaries {
+            let dev = resolve_device_with_variant(&sum.id, None).unwrap();
+            assert!(
+                dev.pins.len() as u32 <= dev.pin_count,
+                "WCH device {} has {} rendered pins > package pin_count {}",
+                dev.part_number,
+                dev.pins.len(),
+                dev.pin_count
+            );
+
+            // Every signal in dev.peripherals must map to at least one pin
+            let valid_remaps: std::collections::HashSet<&str> = dev
+                .peripherals
+                .iter()
+                .flat_map(|p| p.remap_groups.iter().map(|g| g.group_id.as_str()))
+                .collect();
+
+            for per in &dev.peripherals {
+                for sig in &per.signals {
+                    let exists_on_pin = dev.pins.iter().any(|pin| {
+                        pin.functions.iter().any(|f| {
+                            f.peripheral_instance == per.instance && f.signal == sig.name
+                        })
+                    });
+                    assert!(
+                        exists_on_pin,
+                        "WCH device {} has orphan peripheral signal {}.{}",
+                        dev.part_number, per.instance, sig.name
+                    );
+                }
+            }
+
+            // Every pin remap_group must match an actual peripheral remap_group
+            for pin in &dev.pins {
+                for f in &pin.functions {
+                    if let Some(rg) = &f.remap_group {
+                        assert!(
+                            valid_remaps.contains(rg.as_str()),
+                            "WCH device {} pin {} has unmatched remap_group {}",
+                            dev.part_number,
+                            pin.id,
+                            rg
+                        );
+                    }
+                }
+            }
+        }
+
+        // CH32V003F4P6: Port C/D intact (SPI1 on PC5/6/7), SWIO on PD1, HSE on PA1/PA2
+        let v003 = resolve_device_with_variant("CH32V003F4P6", None).unwrap();
+        assert!(v003.peripherals.iter().any(|p| p.instance == "SPI1"));
+        assert!(v003
+            .pins
+            .iter()
+            .any(|p| p.id == "PD1" && p.functions.iter().any(|f| f.signal == "SWIO")));
+        assert_eq!(
+            v003.clock_spec.as_ref().unwrap().hse_pins,
+            vec!["PA1".to_string(), "PA2".to_string()]
+        );
+
+        // CH32M030C8T7 & CH32V205CCT6: recovered from zero-indent YAML sequences
+        let m030 = resolve_device_with_variant("CH32M030C8T7", None).unwrap();
+        assert!(!m030.peripherals.is_empty());
+        assert_eq!(m030.coverage.pins, CoverageLevel::Full);
+
+        let v205 = resolve_device_with_variant("CH32V205CCT6", None).unwrap();
+        assert!(v205.peripherals.len() >= 10);
+        assert_eq!(v205.coverage.pins, CoverageLevel::Full);
+
+        // CH571D: honest missing pin-AF coverage, <= 20 pins, no unplaceable phantom peripherals
+        let ch571d = resolve_device_with_variant("CH571D", None).unwrap();
+        assert_eq!(ch571d.coverage.pins, CoverageLevel::Missing);
+        assert!(ch571d.pins.len() <= 20);
+        assert!(ch571d.peripherals.is_empty());
+        let ev571 = evaluate_device("CH571D", None, &[]).unwrap();
+        assert_eq!(ev571.status, MatchStatus::Unverified);
+    }
 }

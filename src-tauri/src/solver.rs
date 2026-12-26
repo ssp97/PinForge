@@ -193,6 +193,39 @@ pub fn evaluate_device(
     let device = resolve_device_with_variant(device_id, variant_id)?;
     let total_available_gpio = device.pins.iter().filter(|p| pin_is_gpio(p)).count() as i32;
 
+    if device.coverage.pins == CoverageLevel::Missing {
+        let mut unverified_items = vec![
+            "上游器件库尚未收录该型号的外设引脚复用映射表，无法进行引脚级复用验证。".into(),
+        ];
+        if device.coverage.clock_tree != CoverageLevel::Full {
+            unverified_items.push("时钟树数据尚未完整覆盖".into());
+        }
+        let item_results = requirements
+            .iter()
+            .map(|r| RequirementCheckResult {
+                requirement_id: r.id.clone(),
+                purpose: r.purpose.clone(),
+                priority: r.priority.clone(),
+                status: "unverified".into(),
+                assigned_instance: None,
+                message: "缺少引脚复用数据，暂无法验证引脚分配".into(),
+            })
+            .collect();
+        return Some(DeviceEvaluation {
+            device_id: device.id,
+            variant_id: variant_id.map(|s| s.to_string()),
+            status: MatchStatus::Unverified,
+            score: 50,
+            estimated_remaining_gpio: total_available_gpio,
+            total_available_gpio,
+            summary: "上游器件库暂缺该型号的引脚复用映射表（仅支持规格参考与通用 GPIO）。".into(),
+            item_results,
+            limitations: device.restrictions.clone(),
+            unverified_items,
+            preview_assignments: vec![],
+        });
+    }
+
     if requirements.is_empty() {
         let mut unverified_items = Vec::new();
         if device.coverage.clock_tree != CoverageLevel::Full {

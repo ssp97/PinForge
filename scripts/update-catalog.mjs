@@ -694,14 +694,10 @@ function buildStm32ClockSpec(family, maxFreqMhz, hsePins, lsePins) {
 function buildCh32ClockSpec(partNumber, maxFreqMhz, hasPins) {
   const u = partNumber.toUpperCase();
   const maxSys = maxFreqMhz || 48;
-  const hsePins = hasPins.has("PD0") && hasPins.has("PD1")
-    ? ["PD0", "PD1"]
-    : hasPins.has("PA1") && hasPins.has("PA2")
-      ? ["PA1", "PA2"]
-      : [];
-  const lsePins = hasPins.has("PC14") && hasPins.has("PC15") ? ["PC14", "PC15"] : [];
 
-  if (u.startsWith("CH32V003") || u.startsWith("CH32V00") || u.startsWith("CH641")) {
+  // CH32V002..007 / CH32M007 / CH641 use PA1/PA2 for external crystal (PD1 is 1-wire SWIO!)
+  if (/^CH32V00\d|^CH32M007|^CH641/.test(u)) {
+    const hsePins = hasPins.has("PA1") && hasPins.has("PA2") ? ["PA1", "PA2"] : [];
     return {
       hsi_mhz: 24.0,
       lsi_khz: 128.0,
@@ -724,15 +720,16 @@ function buildCh32ClockSpec(partNumber, maxFreqMhz, hasPins) {
       usb_tolerance_pct: 1.0,
     };
   }
-  if (u.startsWith("CH32X0")) {
+  // CH32X033 / X034 / X035 / CH643 run off internal 48MHz HSI (no external HSE crystal pins)
+  if (/^CH32X0|^CH643/.test(u)) {
     return {
       hsi_mhz: 48.0,
       lsi_khz: 40.0,
       hse_min_mhz: 4.0,
       hse_max_mhz: 32.0,
       hse_default_mhz: 8.0,
-      hse_pins: hsePins,
-      lse_pins: lsePins,
+      hse_pins: [],
+      lse_pins: [],
       max_sysclk_mhz: maxSys,
       max_ahb_mhz: maxSys,
       max_apb1_mhz: maxSys,
@@ -747,7 +744,33 @@ function buildCh32ClockSpec(partNumber, maxFreqMhz, hasPins) {
       usb_tolerance_pct: 0.25,
     };
   }
-  // CH32V103 / V20x / V30x / L103 / F103 / F20x / CH57x/58x/59x
+  // CH56x / CH57x / CH58x / CH59x / CH645 use dedicated XI/XO crystal pins (not GPIO PD0/PD1 or PA1/PA2)
+  if (/^CH5\d|^CH645/.test(u)) {
+    return {
+      hsi_mhz: 32.0,
+      lsi_khz: 32.0,
+      hse_min_mhz: 32.0,
+      hse_max_mhz: 32.0,
+      hse_default_mhz: 32.0,
+      hse_pins: [],
+      lse_pins: [],
+      max_sysclk_mhz: maxSys,
+      max_ahb_mhz: maxSys,
+      max_apb1_mhz: maxSys,
+      max_apb2_mhz: maxSys,
+      vco_min_mhz: 32.0,
+      vco_max_mhz: Math.max(96.0, maxSys * 2),
+      pllm_range: [1, 2],
+      plln_range: [1, 15],
+      pllp_options: [1, 2],
+      pllq_options: [1, 2],
+      usb_requires_48mhz: true,
+      usb_tolerance_pct: 0.25,
+    };
+  }
+  // CH32V103 / V20x / V30x / L103 / F103 / F20x / M030 / M103 / H4 / X305 / X315
+  const hsePins = hasPins.has("PD0") && hasPins.has("PD1") ? ["PD0", "PD1"] : [];
+  const lsePins = hasPins.has("PC14") && hasPins.has("PC15") ? ["PC14", "PC15"] : [];
   const isHigh = maxSys >= 120;
   return {
     hsi_mhz: 8.0,
@@ -871,7 +894,7 @@ function makeSummary(device, shardName) {
     coverage: device.coverage,
     data_source: device.data_source,
     summary: device.summary,
-    periph_counts: computePeriphCounts(device.peripherals),
+    periph_counts: device._summary_periph_counts || computePeriphCounts(device.peripherals),
     shard: shardName,
   };
 }
@@ -1428,48 +1451,65 @@ function parseSimpleYaml(text) {
 
   let idx = 0;
 
+  function isSeqLine(t) {
+    return t.startsWith("- ") || t === "-";
+  }
+
+  function hasNestedBlock(parentIndent) {
+    if (idx >= lines.length) return false;
+    const next = lines[idx];
+    if (next.indent > parentIndent) return true;
+    // Standard YAML allows compact sequence items at the SAME indent as their mapping key!
+    if (next.indent === parentIndent && isSeqLine(next.text)) return true;
+    return false;
+  }
+
   function parseBlock(minIndent) {
     if (idx >= lines.length) return null;
-    const isSeq = lines[idx].text.startsWith("- ") || lines[idx].text === "-";
-    if (isSeq) {
+    if (isSeqLine(lines[idx].text)) {
       const arr = [];
       const seqIndent = lines[idx].indent;
-      while (idx < lines.length && lines[idx].indent === seqIndent && (lines[idx].text.startsWith("- ") || lines[idx].text === "-")) {
+      while (idx < lines.length && lines[idx].indent === seqIndent && isSeqLine(lines[idx].text)) {
         const afterDash = lines[idx].text.slice(1).trim();
         idx++;
         if (!afterDash) {
-          arr.push(parseBlock(seqIndent + 1));
+          arr.push(idx < lines.length && lines[idx].indent > seqIndent ? parseBlock(seqIndent + 1) : null);
           continue;
         }
         // Inline object starting after "- " like "- name: USART1"
         const colonIdx = findKeyColon(afterDash);
         if (colonIdx > 0 && !afterDash.startsWith("{") && !afterDash.startsWith('"') && !afterDash.startsWith("'")) {
           const obj = {};
-          const k = afterDash.slice(0, colonIdx).trim();
+          const k = afterDash.slice(0, colonIdx).trim().replace(/^["']|["']$/g, "");
           const vRaw = afterDash.slice(colonIdx + 1).trim();
+          const baseItemIndent = seqIndent + 2;
           if (vRaw === "") {
-            obj[k] = idx < lines.length && lines[idx].indent > seqIndent ? parseBlock(seqIndent + 1) : null;
+            obj[k] = hasNestedBlock(baseItemIndent) ? parseBlock(baseItemIndent) : null;
           } else {
             obj[k] = parseScalar(vRaw);
           }
-          // Continue sibling keys indented > seqIndent
-          const itemIndent = seqIndent + 2;
+          // Determine actual sibling indent if next line is deeper than seqIndent
+          const itemIndent =
+            idx < lines.length && lines[idx].indent > seqIndent
+              ? lines[idx].indent
+              : baseItemIndent;
           while (idx < lines.length && lines[idx].indent >= itemIndent) {
             if (lines[idx].indent > itemIndent) {
               idx++;
               continue;
             }
             const t = lines[idx].text;
+            if (isSeqLine(t)) break;
             const ci = findKeyColon(t);
             if (ci < 0) {
               idx++;
               continue;
             }
-            const key = t.slice(0, ci).trim();
+            const key = t.slice(0, ci).trim().replace(/^["']|["']$/g, "");
             const valRaw = t.slice(ci + 1).trim();
             idx++;
             if (valRaw === "") {
-              obj[key] = idx < lines.length && lines[idx].indent > itemIndent ? parseBlock(itemIndent + 1) : null;
+              obj[key] = hasNestedBlock(itemIndent) ? parseBlock(itemIndent) : null;
             } else {
               obj[key] = parseScalar(valRaw);
             }
@@ -1492,7 +1532,7 @@ function parseSimpleYaml(text) {
         continue;
       }
       const t = lines[idx].text;
-      if (t.startsWith("- ")) break;
+      if (isSeqLine(t)) break;
       const ci = findKeyColon(t);
       if (ci < 0) {
         idx++;
@@ -1502,7 +1542,7 @@ function parseSimpleYaml(text) {
       const valRaw = t.slice(ci + 1).trim();
       idx++;
       if (valRaw === "") {
-        obj[key] = idx < lines.length && lines[idx].indent > mapIndent ? parseBlock(mapIndent + 1) : null;
+        obj[key] = hasNestedBlock(mapIndent) ? parseBlock(mapIndent) : null;
       } else {
         obj[key] = parseScalar(valRaw);
       }
@@ -1682,16 +1722,18 @@ function parseAllCh32Chips() {
         if (ptype === "PWM" && !/^CH\d+N?$/.test(sigName)) continue;
 
         entry.signals.add(sigName);
-        const remapId = pe.remap !== undefined && pe.remap !== null ? `RM_${pe.remap}` : null;
-        if (remapId) {
-          if (!entry.remapByCode.has(remapId)) entry.remapByCode.set(remapId, {});
-          entry.remapByCode.get(remapId)[sigName] = pinName;
+        // Only record remap group when YAML uses explicit remap (not per-pin af)
+        const hasRemap = pe.remap !== undefined && pe.remap !== null;
+        const remapCode = hasRemap ? `RM_${pe.remap}` : null;
+        if (remapCode) {
+          if (!entry.remapByCode.has(remapCode)) entry.remapByCode.set(remapCode, {});
+          entry.remapByCode.get(remapCode)[sigName] = pinName;
         }
 
         if (!pinFuncMap.has(pinName)) pinFuncMap.set(pinName, []);
         const flist = pinFuncMap.get(pinName);
         const dup = flist.some(
-          (f) => f.peripheral_instance === per.name && f.signal === sigName && f.remap_group === remapId
+          (f) => f.peripheral_instance === per.name && f.signal === sigName && f._remapCode === remapCode
         );
         if (!dup) {
           flist.push({
@@ -1699,36 +1741,68 @@ function parseAllCh32Chips() {
             peripheral_instance: per.name,
             peripheral_type: ptype,
             category: "peripheral",
-            remap_group: remapId,
+            remap_group: null,
+            _remapCode: remapCode,
           });
         }
       }
     }
 
-    // Finalize remapGroups on instSignals
-    for (const [instName, entry] of instSignals.entries()) {
-      if (entry.remapByCode.size > 1) {
-        entry.remapGroups = [...entry.remapByCode.entries()].map(([rid, pinsObj]) => ({
-          group_id: `${instName}_${rid}`,
-          label: `${instName} 重映射 ${rid}`,
-          pins: pinsObj,
-        }));
+    let basePeripherals = buildPeripheralSpecsFromMap(instSignals);
+
+    // Finalize remap_groups using ONLY required signals so UART remap moves TX/RX without stealing CK/CTS/RTS,
+    // and ensure pin.functions[].remap_group uses the EXACT same group_id (`${instName}_${rid}`)!
+    const validRemapGroupIds = new Set();
+    for (const spec of basePeripherals) {
+      const entry = instSignals.get(spec.instance);
+      if (!entry || entry.remapByCode.size <= 1) continue;
+      const reqSigNames = new Set(spec.signals.filter((s) => s.required).map((s) => s.name));
+      const groups = [];
+      for (const [rid, pinsObj] of entry.remapByCode.entries()) {
+        const filteredPins = {};
+        for (const [sigName, pid] of Object.entries(pinsObj)) {
+          if (reqSigNames.size === 0 || reqSigNames.has(sigName)) {
+            filteredPins[sigName] = pid;
+          }
+        }
+        if (Object.keys(filteredPins).length > 0) {
+          const gid = `${spec.instance}_${rid}`;
+          groups.push({
+            group_id: gid,
+            label: `${spec.instance} 重映射 ${rid}`,
+            pins: filteredPins,
+          });
+          validRemapGroupIds.add(gid);
+        }
+      }
+      if (groups.length > 1) {
+        spec.remap_groups = groups;
+      } else {
+        for (const g of groups) validRemapGroupIds.delete(g.group_id);
       }
     }
 
-    let peripherals = buildPeripheralSpecsFromMap(instSignals);
-
-    // If a chip (like CH582/CH57x) has no detailed peripheral pin YAML yet, synthesize spec stubs from _raw
-    const hasDetailedPins = pinFuncMap.size > 0;
-    if (!hasDetailedPins) {
-      peripherals = synthesizeCh32PeripheralsFromRaw(raw);
+    // Assign canonical group_id to pin functions (or null if single-group / per-pin AF)
+    for (const flist of pinFuncMap.values()) {
+      for (const f of flist) {
+        if (f._remapCode) {
+          const gid = `${f.peripheral_instance}_${f._remapCode}`;
+          f.remap_group = validRemapGroupIds.has(gid) ? gid : null;
+        }
+        delete f._remapCode;
+      }
     }
+
+    const hasDetailedPins = pinFuncMap.size > 0;
+    const rawStubPeripherals = !hasDetailedPins ? synthesizeCh32PeripheralsFromRaw(raw) : null;
 
     // Packages list (some chips like CH582 define multiple packages)
     const packages =
       Array.isArray(chip.packages) && chip.packages.length > 0
         ? chip.packages
         : [{ name: chip.name, package: String(raw.Package || "QFN48").split("/")[0] }];
+
+    const rawGpioNum = parseInt(raw.GPIO || raw["I/O"], 10) || 0;
 
     for (const pkgObj of packages) {
       const partName = (pkgObj && pkgObj.name) || chip.name;
@@ -1738,7 +1812,31 @@ function parseAllCh32Chips() {
       const pkgType = classifyPackageType(pkgName);
       const pinCount = parsePinCountFromPackage(pkgName, Math.max(pinFuncMap.size + 4, 20));
 
-      // Build ordered GPIO pin list (sorted by Port A..E then pin 0..15)
+      // Compute realistic GPIO cap that NEVER causes rendered pins > package pin_count!
+      const hardMaxGpio = Math.max(4, pinCount - 2);
+      let pkgTypicalGpio = hardMaxGpio;
+      if (pinCount <= 8) pkgTypicalGpio = 6;
+      else if (pinCount <= 10) pkgTypicalGpio = 8;
+      else if (pinCount <= 12) pkgTypicalGpio = 10;
+      else if (pinCount <= 16) pkgTypicalGpio = 14;
+      else if (pinCount <= 20) pkgTypicalGpio = 18;
+      else if (pinCount <= 24) pkgTypicalGpio = 21;
+      else if (pinCount <= 28) pkgTypicalGpio = 24;
+      else if (pinCount <= 32) pkgTypicalGpio = 28;
+      else if (pinCount <= 40) pkgTypicalGpio = 34;
+      else if (pinCount <= 48) pkgTypicalGpio = 40;
+      else if (pinCount <= 64) pkgTypicalGpio = 52;
+      else if (pinCount <= 68) pkgTypicalGpio = 56;
+      else if (pinCount <= 88) pkgTypicalGpio = 74;
+
+      const maxAllowedGpio =
+        packages.length === 1 && rawGpioNum > 0
+          ? Math.min(rawGpioNum, hardMaxGpio)
+          : rawGpioNum > 0
+            ? Math.min(rawGpioNum, pkgTypicalGpio, hardMaxGpio)
+            : Math.min(pkgTypicalGpio, hardMaxGpio);
+
+      // Build ordered GPIO pin list (sorted by Port A..G then pin 0..23)
       let gpioNames = [...pinFuncMap.keys()].sort((a, b) => {
         const ma = a.match(/^P([A-Z])(\d+)$/);
         const mb = b.match(/^P([A-Z])(\d+)$/);
@@ -1749,27 +1847,66 @@ function parseAllCh32Chips() {
         return a.localeCompare(b);
       });
 
-      // Prune high-pin-count ports (PE*, PD3-15, etc.) when package pin_count is smaller than GPIO list
-      const maxExpectedGpio = parseInt(raw.GPIO, 10) || Math.max(6, pinCount - 4);
-      if (gpioNames.length > maxExpectedGpio + 4 && pinCount <= 68) {
-        gpioNames = gpioNames.filter((g) => {
-          const m = g.match(/^P([A-Z])(\d+)$/);
-          if (!m) return true;
-          const port = m[1];
-          const num = parseInt(m[2], 10);
-          if (pinCount <= 48 && (port === "E" || (port === "D" && num > 1) || (port === "C" && num < 13))) {
-            return false;
+      // Family-aware pruning ONLY when shared family YAML has more GPIOs than this package supports
+      if (gpioNames.length > maxAllowedGpio) {
+        const uPart = partName.toUpperCase();
+        const isV00x = /^CH32V00\d|^CH32M007/.test(uPart);
+        const isX0 = /^CH32X0|^CH643/.test(uPart);
+        const isStm32Compat = /^CH32[FVLMH]|^CH32X3/.test(uPart) && !isV00x && !isX0;
+
+        if (isStm32Compat) {
+          // Drop high ports first for STM32-compatible pinouts (PE*, PD3-15, PC0-12)
+          if (pinCount <= 68) {
+            gpioNames = gpioNames.filter((g) => {
+              const m = g.match(/^P([A-Z])(\d+)$/);
+              if (!m) return true;
+              const port = m[1];
+              const num = parseInt(m[2], 10);
+              if (port === "F" || port === "E") return false;
+              if (port === "D" && num > 2) return false;
+              return true;
+            });
           }
-          if (pinCount <= 68 && (port === "E" || (port === "D" && num > 2))) {
-            return false;
+          if (gpioNames.length > maxAllowedGpio && pinCount <= 48) {
+            gpioNames = gpioNames.filter((g) => {
+              const m = g.match(/^P([A-Z])(\d+)$/);
+              if (!m) return true;
+              if (m[1] === "C" && parseInt(m[2], 10) < 13) return false;
+              return true;
+            });
           }
-          return true;
-        });
+        }
+
+        // If still above maxAllowedGpio (e.g. TSSOP20 / SOP8 / QFN20 / CH32X0 / CH641),
+        // keep the highest-priority pins for the family up to maxAllowedGpio
+        if (gpioNames.length > maxAllowedGpio) {
+          const priorityScore = (g) => {
+            if (isV00x) {
+              // Real WCH CH32V00x SOP8/QFN12/SOP16/TSSOP20 pin availability priority
+              const v00xOrder = [
+                "PD1", "PD4", "PD5", "PD6", "PC1", "PC2", "PC4", "PA1", "PA2",
+                "PC0", "PC3", "PC5", "PC6", "PC7", "PD0", "PD2", "PD3", "PD7",
+              ];
+              const idx = v00xOrder.indexOf(g);
+              if (idx >= 0) return idx;
+            }
+            const m = g.match(/^P([A-Z])(\d+)$/);
+            const portRank = m ? m[1].charCodeAt(0) - 65 : 10;
+            const num = m ? parseInt(m[2], 10) : 99;
+            const fnCount = (pinFuncMap.get(g) || []).length;
+            // Prefer lower ports (PA, PB, PC) and pins with richer peripheral functions
+            return 100 + portRank * 30 + num - Math.min(fnCount, 12);
+          };
+          const keepSet = new Set(
+            [...gpioNames].sort((a, b) => priorityScore(a) - priorityScore(b)).slice(0, maxAllowedGpio)
+          );
+          gpioNames = gpioNames.filter((g) => keepSet.has(g));
+        }
       }
 
-      // Fallback synthetic GPIO list if YAML has no pin map yet
+      // Fallback synthetic GPIO list if upstream YAML has no pin map yet (e.g. CH57x/CH58x/CH59x)
       if (gpioNames.length === 0) {
-        const targetGpio = Math.min(parseInt(raw.GPIO, 10) || Math.max(8, pinCount - 6), 48);
+        const targetGpio = Math.min(maxAllowedGpio, 48);
         for (let i = 0; i < targetGpio; i++) {
           const port = String.fromCharCode(65 + Math.floor(i / 16));
           gpioNames.push(`P${port}${i % 16}`);
@@ -1777,10 +1914,29 @@ function parseAllCh32Chips() {
       }
 
       const gpioSet = new Set(gpioNames);
-      const totalLayoutPins = Math.max(gpioNames.length + 2, Math.min(pinCount, gpioNames.length + 4));
-      const pins = [];
+      const uPart = partName.toUpperCase();
+      const isV00xFamily = /^CH32V00\d|^CH32M007|^CH641/.test(uPart);
+      const isX0Family = /^CH32X0|^CH643/.test(uPart);
+      const isCh5Family = /^CH5\d|^CH645/.test(uPart);
 
-      // Add VDD / VSS placeholders + GPIOs
+      // Determine family-accurate debug pins (only when chip actually has pin data!)
+      const debugPins = [];
+      if (hasDetailedPins) {
+        if (isV00xFamily) {
+          if (gpioSet.has("PD1")) debugPins.push({ pin: "PD1", signal: "SWIO" });
+        } else if (isX0Family) {
+          if (gpioSet.has("PC18") && gpioSet.has("PC19")) {
+            debugPins.push({ pin: "PC18", signal: "SWDIO" }, { pin: "PC19", signal: "SWCLK" });
+          }
+        } else if (!isCh5Family) {
+          if (gpioSet.has("PA13") && gpioSet.has("PA14")) {
+            debugPins.push({ pin: "PA13", signal: "SWDIO" }, { pin: "PA14", signal: "SWCLK" });
+          }
+        }
+      }
+      const debugPinSet = new Set(debugPins.map((d) => d.pin));
+
+      const pins = [];
       const layoutEntries = [
         { name: "VDD", kind: "power" },
         { name: "VSS", kind: "ground" },
@@ -1792,7 +1948,7 @@ function parseAllCh32Chips() {
         const { side, order } =
           pkgType === "BGA"
             ? { side: "left", order: posNum }
-            : computeQuadOrDualSideOrder(posNum, Math.max(layoutEntries.length, totalLayoutPins), pkgType);
+            : computeQuadOrDualSideOrder(posNum, layoutEntries.length, pkgType);
 
         const funcs = [];
         if (le.kind === "gpio") {
@@ -1803,10 +1959,11 @@ function parseAllCh32Chips() {
             category: "gpio",
           });
           for (const f of pinFuncMap.get(le.name) || []) {
-            funcs.push(f);
+            funcs.push({ ...f });
           }
         }
 
+        const isDbg = debugPinSet.has(le.name);
         pins.push({
           id: le.name,
           physical_pin: pkgType === "BGA" ? `A${posNum}` : `~${posNum}`,
@@ -1814,9 +1971,8 @@ function parseAllCh32Chips() {
           side,
           order,
           kind: le.kind,
-          is_strapping: le.name === "PA13" || le.name === "PA14",
-          strapping_note:
-            le.name === "PA13" || le.name === "PA14" ? "SWD/SDI 调试接口，复用时注意保留烧录通道" : null,
+          is_strapping: isDbg,
+          strapping_note: isDbg ? "SWD/SDI 调试接口，复用时注意保留烧录通道" : null,
           unrouted: false,
           internal_use: null,
           functions: funcs,
@@ -1824,29 +1980,99 @@ function parseAllCh32Chips() {
       });
 
       const clockSpec = buildCh32ClockSpec(partName, maxFreq, gpioSet);
-      const devPeripherals = [...peripherals];
-      // Add DEBUG & OSC instances on CH32 pins when available
-      if (gpioSet.has("PA13") && gpioSet.has("PA14")) {
-        const p13 = pins.find((p) => p.id === "PA13");
-        const p14 = pins.find((p) => p.id === "PA14");
-        if (p13) p13.functions.push({ signal: "SWDIO", peripheral_instance: "DEBUG", peripheral_type: "DEBUG", category: "debug" });
-        if (p14) p14.functions.push({ signal: "SWCLK", peripheral_instance: "DEBUG", peripheral_type: "DEBUG", category: "debug" });
+      let devPeripherals = [];
+
+      if (hasDetailedPins) {
+        // Filter peripherals & remap groups against actual pins present on this package (ZERO orphans!)
+        const availableSigsByInst = new Map();
+        for (const p of pins) {
+          for (const f of p.functions) {
+            if (f.peripheral_instance === "GPIO") continue;
+            if (!availableSigsByInst.has(f.peripheral_instance)) {
+              availableSigsByInst.set(f.peripheral_instance, new Set());
+            }
+            availableSigsByInst.get(f.peripheral_instance).add(f.signal);
+          }
+        }
+
+        const keptInstances = new Set();
+        const keptRemapIds = new Set();
+
+        for (const baseSpec of basePeripherals) {
+          const availSigs = availableSigsByInst.get(baseSpec.instance);
+          if (!availSigs || availSigs.size === 0) continue;
+
+          const keptSignals = baseSpec.signals.filter((s) => availSigs.has(s.name));
+          if (keptSignals.length === 0) continue;
+
+          // Ensure all required signals exist on this package (for multi-channel PWM/ADC require >= 1)
+          const reqSignals = baseSpec.signals.filter((s) => s.required);
+          const allReqPresent =
+            baseSpec.peripheral_type === "PWM" || baseSpec.peripheral_type === "ADC"
+              ? keptSignals.length >= 1
+              : reqSignals.every((rs) => availSigs.has(rs.name));
+          if (!allReqPresent) continue;
+
+          // Keep only remap groups whose pins are ALL present on this package
+          const validGroups = (baseSpec.remap_groups || []).filter((g) =>
+            Object.values(g.pins).every((pid) => gpioSet.has(pid))
+          );
+          const finalGroups = validGroups.length > 1 ? validGroups : [];
+          for (const g of finalGroups) keptRemapIds.add(g.group_id);
+
+          keptInstances.add(baseSpec.instance);
+          devPeripherals.push({
+            ...baseSpec,
+            signals: keptSignals,
+            remap_groups: finalGroups,
+          });
+        }
+
+        // Clean pin functions so no pin references a dropped peripheral or invalid remap_group
+        for (const p of pins) {
+          p.functions = p.functions
+            .filter((f) => f.peripheral_instance === "GPIO" || keptInstances.has(f.peripheral_instance))
+            .map((f) => ({
+              ...f,
+              remap_group: f.remap_group && keptRemapIds.has(f.remap_group) ? f.remap_group : null,
+            }));
+          // Deduplicate functions that became identical after clearing single-group remap_group
+          const seenPinFn = new Set();
+          p.functions = p.functions.filter((f) => {
+            const k = `${f.peripheral_instance}|${f.signal}|${f.remap_group || ""}`;
+            if (seenPinFn.has(k)) return false;
+            seenPinFn.add(k);
+            return true;
+          });
+        }
+      }
+
+      // Add family-accurate DEBUG & OSC instances when present
+      if (debugPins.length > 0) {
+        for (const dp of debugPins) {
+          const pObj = pins.find((p) => p.id === dp.pin);
+          if (pObj) {
+            pObj.functions.push({
+              signal: dp.signal,
+              peripheral_instance: "DEBUG",
+              peripheral_type: "DEBUG",
+              category: "debug",
+            });
+          }
+        }
         devPeripherals.push({
           instance: "DEBUG",
           peripheral_type: "DEBUG",
           capabilities: ["swd", "debug"],
-          signals: [
-            { name: "SWDIO", required: true },
-            { name: "SWCLK", required: true },
-          ],
+          signals: debugPins.map((dp) => ({ name: dp.signal, required: true })),
           remap_groups: [],
           requires_hse: false,
           required_clock_mhz: null,
           clock_tolerance_pct: null,
-          note: "SWD/SDI 调试接口",
+          note: debugPins.length === 1 ? "单线 SDI 调试接口" : "两线 SWD/SDI 调试接口",
         });
       }
-      if (clockSpec && clockSpec.hse_pins.length >= 2) {
+      if (hasDetailedPins && clockSpec && clockSpec.hse_pins.length >= 2) {
         const hp0 = pins.find((p) => p.id === clockSpec.hse_pins[0]);
         const hp1 = pins.find((p) => p.id === clockSpec.hse_pins[1]);
         if (hp0) hp0.functions.push({ signal: "OSC_IN", peripheral_instance: "OSC", peripheral_type: "OSC", category: "crystal" });
@@ -1866,11 +2092,16 @@ function parseAllCh32Chips() {
           note: "外部高速主晶振",
         });
       }
-      const restrictions = [
-        "引脚物理脚号为按端口推导布局（ch32-data 上游暂未提供封装逐脚序号，画布以 ~N 标注，绘制原理图前请核对数据手册封装图）。",
-      ];
-      if (!hasDetailedPins) {
-        restrictions.push("外设引脚复用表尚在 ch32-data 社区完善中，当前支持硬件选型筛选与基础规划。");
+
+      const restrictions = [];
+      if (hasDetailedPins) {
+        restrictions.push(
+          "引脚物理脚号为按端口推导布局（ch32-data 上游暂未提供封装逐脚序号，画布以 ~N 标注，绘制原理图前请核对数据手册封装图）。"
+        );
+      } else {
+        restrictions.push(
+          "上游 ch32-data 尚未收录该型号的外设引脚复用映射表，当前仅提供器件选型规格与通用 GPIO 占位，暂不支持外设引脚复用规划。"
+        );
       }
 
       devices.push({
@@ -1891,10 +2122,10 @@ function parseAllCh32Chips() {
         internal_mcu: null,
         variants: [],
         coverage: {
-          package: "partial",
-          pins: hasDetailedPins ? "full" : "partial",
-          conflict_rules: hasDetailedPins ? "full" : "partial",
-          clock_tree: "full",
+          package: hasDetailedPins ? "partial" : "missing",
+          pins: hasDetailedPins ? "full" : "missing",
+          conflict_rules: hasDetailedPins ? "full" : "missing",
+          clock_tree: hasDetailedPins ? "full" : "partial",
         },
         data_source: "ch32-rs/ch32-data",
         summary: `${chip.subfamily || chip.family || "WCH RISC-V MCU"} · ${maxFreq}MHz · ${flashKb}KB Flash / ${ramKb}KB RAM · ${pkgName}`,
@@ -1902,6 +2133,7 @@ function parseAllCh32Chips() {
         peripherals: devPeripherals,
         pins,
         clock_spec: clockSpec,
+        _summary_periph_counts: rawStubPeripherals ? computePeriphCounts(rawStubPeripherals) : null,
       });
     }
   }
