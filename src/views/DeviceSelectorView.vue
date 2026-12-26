@@ -167,7 +167,9 @@
               <select v-model="store.draft.packageFilter">
                 <option value="">全部封装</option>
                 <option value="LQFP">LQFP</option>
-                <option value="QFN">QFN / BGA</option>
+                <option value="QFN">QFN / DFN</option>
+                <option value="BGA">BGA / WLCSP</option>
+                <option value="DUAL">TSSOP / SOP / DIP</option>
                 <option value="MODULE_CASTELLATED">邮票孔模组</option>
               </select>
             </label>
@@ -281,7 +283,7 @@
             </thead>
             <tbody>
               <tr
-                v-for="dev in filteredDevices"
+                v-for="dev in pagedDevices"
                 :key="dev.id"
                 :class="{ selected: store.draft.selectedDeviceId === dev.id }"
                 @click="selectDevice(dev)"
@@ -325,6 +327,22 @@
               </tr>
             </tbody>
           </table>
+
+          <div v-if="filteredDevices.length > 0" class="list-pager">
+            <span>
+              当前显示 <strong>{{ pagedDevices.length }}</strong> / {{ filteredDevices.length }} 颗匹配器件
+            </span>
+            <div v-if="pagedDevices.length < filteredDevices.length" class="pager-actions">
+              <button class="btn-sm" @click="visibleLimit += 200">加载更多 (+200)</button>
+              <button
+                v-if="filteredDevices.length <= 1000"
+                class="btn-sm btn-ghost"
+                @click="visibleLimit = filteredDevices.length"
+              >
+                显示全部
+              </button>
+            </div>
+          </div>
         </div>
 
         <!-- Bottom Detail Pane -->
@@ -371,10 +389,10 @@
                     内部 MCU: {{ selectedDevice.internal_mcu }} ·
                     {{ formatStorage(selectedVariant.flash_kb, selectedVariant.ram_kb, selectedVariant.psram_kb) }}
                   </div>
-                  <div style="margin-top: 4px; color: var(--text-secondary)">
-                    可用焊盘: {{ selectedDevice.pins.filter((p) => !p.unrouted && !p.internal_use && !isVariantOccupied(p.id)).length }} ·
-                    内部占用: {{ selectedDevice.pins.filter((p) => p.internal_use || isVariantOccupied(p.id)).length }} ·
-                    未引出: {{ selectedDevice.pins.filter((p) => p.unrouted && !p.internal_use).length }}
+                  <div v-if="selectedDetail" style="margin-top: 4px; color: var(--text-secondary)">
+                    可用焊盘: {{ selectedDetail.pins.filter((p) => !p.unrouted && !p.internal_use && !isVariantOccupied(p.id)).length }} ·
+                    内部占用: {{ selectedDetail.pins.filter((p) => p.internal_use || isVariantOccupied(p.id)).length }} ·
+                    未引出: {{ selectedDetail.pins.filter((p) => p.unrouted && !p.internal_use).length }}
                   </div>
                   <ul v-if="selectedVariant.notes.length" class="mini-notes">
                     <li v-for="(n, i) in selectedVariant.notes" :key="i">{{ n }}</li>
@@ -422,10 +440,10 @@
                 </div>
               </div>
 
-              <div v-if="selectedDevice.restrictions.length > 0" class="restrict-box">
+              <div v-if="selectedDetail && selectedDetail.restrictions.length > 0" class="restrict-box">
                 <div class="sub-h">器件限制说明</div>
                 <ul>
-                  <li v-for="(r, i) in selectedDevice.restrictions" :key="i">{{ r }}</li>
+                  <li v-for="(r, i) in selectedDetail.restrictions" :key="i">{{ r }}</li>
                 </ul>
               </div>
             </div>
@@ -443,7 +461,7 @@
         </button>
         <button
           :disabled="store.draft.compareIds.length < 2"
-          @click="showCompareModal = true"
+          @click="openCompareModal"
         >
           <Columns3 :size="15" />
           <span>器件对比 ({{ store.draft.compareIds.length }}/4)</span>
@@ -557,6 +575,22 @@
               </tr>
             </tbody>
           </table>
+
+          <div v-if="filteredDevices.length > 0" class="list-pager">
+            <span>
+              当前显示 <strong>{{ pagedDevices.length }}</strong> / {{ filteredDevices.length }} 颗匹配器件
+            </span>
+            <div v-if="pagedDevices.length < filteredDevices.length" class="pager-actions">
+              <button class="btn-sm" @click="visibleLimit += 200">加载更多 (+200)</button>
+              <button
+                v-if="filteredDevices.length <= 1000"
+                class="btn-sm btn-ghost"
+                @click="visibleLimit = filteredDevices.length"
+              >
+                显示全部
+              </button>
+            </div>
+          </div>
         </div>
         <div class="modal-footer">
           <button @click="showCompareModal = false">关闭</button>
@@ -700,12 +734,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref } from "vue";
+import { computed, reactive, ref, watch } from "vue";
 import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
-  ChevronRight,
   Columns3,
   Plus,
   Search,
@@ -719,6 +752,7 @@ import type {
   DeviceCategory,
   DeviceDefinition,
   DeviceEvaluation,
+  DeviceSummary,
   MigrationPreview,
   Priority,
   RelaxationOption,
@@ -741,6 +775,9 @@ const categoryTabs: { value: DeviceCategory; label: string }[] = [
 ];
 
 const busy = ref(false);
+const visibleLimit = ref(100);
+const selectedDetail = ref<DeviceDefinition | null>(null);
+const compareDetailMap = ref<Record<string, DeviceDefinition>>({});
 const showAddReqModal = ref(false);
 const showCompareModal = ref(false);
 const onlyShowDiff = ref(false);
@@ -897,17 +934,18 @@ function resetAttrFilters() {
   };
 }
 
-function countDevicePeriph(dev: DeviceDefinition, ptype: string, requireBuiltinPhy = false): number {
-  return dev.peripherals.filter((p) => {
-    if (p.peripheral_type !== ptype) return false;
-    if (requireBuiltinPhy && !p.capabilities.includes("builtin_phy")) return false;
-    return true;
-  }).length;
-}
-
-const uniqueVendors = computed(() => [...new Set(store.catalog.map((d) => d.vendor))]);
-const uniqueSeries = computed(() => [...new Set(store.catalog.map((d) => d.series))]);
-const uniqueCores = computed(() => [...new Set(store.catalog.map((d) => d.core))]);
+const uniqueVendors = computed(() =>
+  [...new Set(store.catalog.map((d) => d.vendor))].sort()
+);
+const uniqueSeries = computed(() => {
+  const list = store.draft.vendorFilter
+    ? store.catalog.filter((d) => d.vendor === store.draft.vendorFilter)
+    : store.catalog;
+  return [...new Set(list.map((d) => d.series))].sort();
+});
+const uniqueCores = computed(() =>
+  [...new Set(store.catalog.map((d) => d.core))].sort()
+);
 
 function countByCat(cat: DeviceCategory): number {
   const q = store.draft.searchQuery.trim().toLowerCase();
@@ -929,7 +967,7 @@ function evalOf(deviceId: string): DeviceEvaluation | undefined {
   return store.evaluations[deviceId];
 }
 
-const filteredDevices = computed(() => {
+const filteredDevices = computed<DeviceSummary[]>(() => {
   const q = store.draft.searchQuery.trim().toLowerCase();
   const statusRank: Record<string, number> = {
     full_match: 0,
@@ -938,6 +976,9 @@ const filteredDevices = computed(() => {
     unverified: 3,
     unsatisfiable: 4,
   };
+
+  const pf = store.draft.periphFilters;
+  const vf = store.draft.voltageFilter ? parseFloat(store.draft.voltageFilter) : null;
 
   return store.catalog
     .filter((d) => d.category === store.draft.category)
@@ -948,6 +989,7 @@ const filteredDevices = computed(() => {
         d.vendor.toLowerCase().includes(q) ||
         d.series.toLowerCase().includes(q) ||
         d.core.toLowerCase().includes(q) ||
+        (d.internal_mcu && d.internal_mcu.toLowerCase().includes(q)) ||
         d.variants.some((v) => v.name.toLowerCase().includes(q))
       );
     })
@@ -958,22 +1000,22 @@ const filteredDevices = computed(() => {
     .filter((d) => !store.draft.minPins || d.pin_count >= store.draft.minPins)
     .filter((d) => !store.draft.minFlashKb || d.flash_kb >= store.draft.minFlashKb)
     .filter((d) => !store.draft.minRamKb || d.ram_kb >= store.draft.minRamKb)
+    .filter((d) => vf === null || (d.voltage_min <= vf && d.voltage_max >= vf))
     .filter((d) => {
-      if (!store.draft.voltageFilter) return true;
-      const v = parseFloat(store.draft.voltageFilter);
-      return d.voltage_min <= v && d.voltage_max >= v;
-    })
-    .filter((d) => {
-      const pf = store.draft.periphFilters;
-      if (pf.usbHsMin > 0 && countDevicePeriph(d, "USB_HS", pf.usbHsBuiltinPhy) < pf.usbHsMin) return false;
-      if (pf.usbHsBuiltinPhy && pf.usbHsMin === 0 && countDevicePeriph(d, "USB_HS", true) < 1) return false;
-      if (pf.usbFsMin > 0 && countDevicePeriph(d, "USB_FS") < pf.usbFsMin) return false;
-      if (pf.ethMin > 0 && countDevicePeriph(d, "ETH") < pf.ethMin) return false;
-      if (pf.sdioMin > 0 && countDevicePeriph(d, "SDIO") < pf.sdioMin) return false;
-      if (pf.uartMin > 0 && countDevicePeriph(d, "UART") < pf.uartMin) return false;
-      if (pf.i2cMin > 0 && countDevicePeriph(d, "I2C") < pf.i2cMin) return false;
-      if (pf.spiMin > 0 && countDevicePeriph(d, "SPI") < pf.spiMin) return false;
-      if (pf.pwmMin > 0 && countDevicePeriph(d, "PWM") < pf.pwmMin) return false;
+      const pc = d.periph_counts;
+      if (pf.usbHsMin > 0) {
+        if (pc.usb_hs < pf.usbHsMin) return false;
+        if (pf.usbHsBuiltinPhy && !pc.usb_hs_builtin_phy) return false;
+      } else if (pf.usbHsBuiltinPhy && !pc.usb_hs_builtin_phy) {
+        return false;
+      }
+      if (pf.usbFsMin > 0 && pc.usb_fs < pf.usbFsMin) return false;
+      if (pf.ethMin > 0 && pc.eth_rmii < pf.ethMin) return false;
+      if (pf.sdioMin > 0 && pc.sdio < pf.sdioMin) return false;
+      if (pf.uartMin > 0 && pc.uart < pf.uartMin) return false;
+      if (pf.i2cMin > 0 && pc.i2c < pf.i2cMin) return false;
+      if (pf.spiMin > 0 && pc.spi < pf.spiMin) return false;
+      if (pf.pwmMin > 0 && pc.pwm < pf.pwmMin) return false;
       return true;
     })
     .sort((a, b) => {
@@ -982,11 +1024,36 @@ const filteredDevices = computed(() => {
       const ra = ea ? statusRank[ea.status] ?? 9 : 9;
       const rb = eb ? statusRank[eb.status] ?? 9 : 9;
       if (ra !== rb) return ra - rb;
-      return (eb?.score ?? 0) - (ea?.score ?? 0);
+      const sd = (eb?.score ?? 0) - (ea?.score ?? 0);
+      if (sd !== 0) return sd;
+      return a.part_number.localeCompare(b.part_number);
     });
 });
 
-const selectedDevice = computed<DeviceDefinition | null>(() => {
+const pagedDevices = computed<DeviceSummary[]>(() =>
+  filteredDevices.value.slice(0, visibleLimit.value)
+);
+
+watch(
+  () => [
+    store.draft.category,
+    store.draft.searchQuery,
+    store.draft.vendorFilter,
+    store.draft.seriesFilter,
+    store.draft.coreFilter,
+    store.draft.packageFilter,
+    store.draft.minPins,
+    store.draft.minFlashKb,
+    store.draft.minRamKb,
+    store.draft.voltageFilter,
+    JSON.stringify(store.draft.periphFilters),
+  ],
+  () => {
+    visibleLimit.value = 100;
+  }
+);
+
+const selectedDevice = computed<DeviceSummary | null>(() => {
   if (!store.draft.selectedDeviceId) return null;
   return store.catalog.find((d) => d.id === store.draft.selectedDeviceId) || null;
 });
@@ -1008,11 +1075,26 @@ function isVariantOccupied(pinId: string): boolean {
   );
 }
 
-function selectDevice(dev: DeviceDefinition) {
+async function selectDevice(dev: DeviceSummary) {
   store.draft.selectedDeviceId = dev.id;
+  const vid = store.draft.selectedVariants[dev.id] || null;
+  selectedDetail.value = await store.ensureDeviceDetail(dev.id, vid);
+
+  // If requirements exist and this device only received fast summary prefilter, run exact pin-level check on demand
+  if (store.draft.requirements.length > 0) {
+    const curEval = store.evaluations[dev.id];
+    if (!curEval || curEval.item_results.length === 0) {
+      try {
+        const exact = await backend.evaluateSingleDevice(dev.id, vid, store.draft.requirements);
+        store.evaluations[dev.id] = exact;
+      } catch {
+        // ignore transient error
+      }
+    }
+  }
 }
 
-function handleRowDblClick(dev: DeviceDefinition) {
+function handleRowDblClick(dev: DeviceSummary) {
   store.draft.selectedDeviceId = dev.id;
   if (dev.variants.length === 0 || store.draft.selectedVariants[dev.id]) {
     handleConfirm();
@@ -1021,15 +1103,16 @@ function handleRowDblClick(dev: DeviceDefinition) {
 
 async function selectVariant(deviceId: string, variantId: string) {
   store.draft.selectedVariants[deviceId] = variantId;
+  selectedDetail.value = await store.ensureDeviceDetail(deviceId, variantId);
   await store.evaluateSelectorCatalog();
 }
 
-function displayPartName(dev: DeviceDefinition): string {
+function displayPartName(dev: DeviceSummary): string {
   const vid = store.draft.selectedVariants[dev.id];
   return vid ? `${dev.part_number}-${vid}` : dev.part_number;
 }
 
-function displayStorage(dev: DeviceDefinition): string {
+function displayStorage(dev: DeviceSummary): string {
   const vid = store.draft.selectedVariants[dev.id];
   const v = dev.variants.find((x) => x.id === vid);
   if (v) return formatStorage(v.flash_kb, v.ram_kb, v.psram_kb);
@@ -1044,10 +1127,23 @@ function toggleCompare(deviceId: string) {
   }
 }
 
-const compareDevices = computed(() =>
+async function openCompareModal() {
+  if (store.draft.compareIds.length < 2) return;
+  try {
+    const details = await backend.getDevicesBatch(store.draft.compareIds);
+    const map: Record<string, DeviceDefinition> = {};
+    for (const d of details) map[d.id] = d;
+    compareDetailMap.value = map;
+  } catch {
+    compareDetailMap.value = {};
+  }
+  showCompareModal.value = true;
+}
+
+const compareDevices = computed<DeviceSummary[]>(() =>
   store.draft.compareIds
     .map((id) => store.catalog.find((d) => d.id === id))
-    .filter((d): d is DeviceDefinition => Boolean(d))
+    .filter((d): d is DeviceSummary => Boolean(d))
 );
 
 const visibleCompareRows = computed(() => {
@@ -1060,6 +1156,25 @@ const visibleCompareRows = computed(() => {
     { label: "封装 / 规格", values: devs.map((d) => d.package_name) },
     { label: "存储容量", values: devs.map((d) => displayStorage(d)) },
     { label: "供电电压", values: devs.map((d) => `${d.voltage_min}V ~ ${d.voltage_max}V`) },
+    {
+      label: "USB / ETH / SDIO",
+      values: devs.map((d) => {
+        const pc = d.periph_counts;
+        const parts = [];
+        if (pc.usb_hs) parts.push(`USB HS×${pc.usb_hs}${pc.usb_hs_builtin_phy ? "(内置PHY)" : "(ULPI)"}`);
+        if (pc.usb_fs) parts.push(`USB FS×${pc.usb_fs}`);
+        if (pc.eth_rmii) parts.push(`ETH×${pc.eth_rmii}`);
+        if (pc.sdio) parts.push(`SDIO×${pc.sdio}`);
+        return parts.join(" · ") || "无";
+      }),
+    },
+    {
+      label: "UART / I2C / SPI / CAN",
+      values: devs.map((d) => {
+        const pc = d.periph_counts;
+        return `${pc.uart} / ${pc.i2c} / ${pc.spi} / ${pc.can}`;
+      }),
+    },
     {
       label: "匹配状态",
       values: devs.map((d) => {
@@ -1080,7 +1195,7 @@ const visibleCompareRows = computed(() => {
     },
     {
       label: "主要限制",
-      values: devs.map((d) => d.restrictions.join("；") || "无"),
+      values: devs.map((d) => compareDetailMap.value[d.id]?.restrictions.join("；") || "无"),
     },
   ];
   if (!onlyShowDiff.value) return rows;
@@ -1841,6 +1956,22 @@ async function commitMigration() {
   border-radius: var(--radius-md);
   padding: 12px 14px;
   background: var(--bg-subtle);
+}
+
+.list-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 14px;
+  background: var(--bg-subtle);
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.pager-actions {
+  display: flex;
+  gap: 8px;
 }
 
 .relax-head {

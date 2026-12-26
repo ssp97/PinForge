@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 pub const SCHEMA_VERSION: &str = "0.1.0";
-pub const CATALOG_VERSION: &str = "2026.12.1";
+pub const CATALOG_VERSION: &str = "2026.12.2";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -523,4 +523,69 @@ pub struct OpenProjectResponse {
     pub catalog_version_mismatch: bool,
     pub current_catalog_version: String,
     pub version_diff_notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PeriphCounts {
+    pub usb_hs: u32,
+    pub usb_hs_builtin_phy: bool,
+    pub usb_fs: u32,
+    pub eth_rmii: u32,
+    pub sdio: u32,
+    pub uart: u32,
+    pub i2c: u32,
+    pub spi: u32,
+    pub pwm: u32,
+    pub can: u32,
+    pub adc: u32,
+    pub dac: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceSummary {
+    pub id: String,
+    pub part_number: String,
+    pub vendor: String,
+    pub series: String,
+    pub core: String,
+    pub max_freq_mhz: u32,
+    pub category: DeviceCategory,
+    pub package_name: String,
+    pub package_type: String,
+    pub pin_count: u32,
+    pub gpio_count: u32,
+    pub flash_kb: u32,
+    pub ram_kb: u32,
+    pub voltage_min: f32,
+    pub voltage_max: f32,
+    #[serde(default)]
+    pub internal_mcu: Option<String>,
+    #[serde(default)]
+    pub variants: Vec<DeviceVariant>,
+    pub coverage: DeviceCoverage,
+    pub data_source: String,
+    pub summary: String,
+    #[serde(default)]
+    pub periph_counts: PeriphCounts,
+    #[serde(default)]
+    pub shard: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CatalogMeta {
+    pub catalog_version: String,
+    pub generated_at: String,
+    pub stm32_open_pin_data_rev: String,
+    pub ch32_data_rev: String,
+    pub stm32_mcu_count: usize,
+    pub stm32_board_count: usize,
+    pub ch32_mcu_count: usize,
+    #[serde(default)]
+    pub total_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CatalogIndexResponse {
+    pub meta: CatalogMeta,
+    pub devices: Vec<DeviceSummary>,
 }

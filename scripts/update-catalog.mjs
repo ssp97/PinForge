@@ -1,0 +1,2074 @@
+#!/usr/bin/env node
+/**
+ * PinForge Offline MCU Catalog Compiler
+ *
+ * Consumes:
+ *   1. STMicroelectronics/STM32_open_pin_data (MCU XMLs + official board .ioc files)
+ *   2. ch32-rs/ch32-data (WCH CH32/CH57x/CH58x/CH59x/CH64x YAML + CSV specs)
+ *
+ * Outputs compact, lazy-loadable embedded assets into src-tauri/data/:
+ *   - catalog_index.json.gz  (lightweight DeviceSummary index for instant UI filtering)
+ *   - catalog_shards.bin     (header + per-series gzipped CompactDevice shards)
+ *
+ * Usage:
+ *   node scripts/update-catalog.mjs          # build from local .cache/upstream (clones if missing)
+ *   node scripts/update-catalog.mjs --pull   # git pull latest upstream repos first, then rebuild
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+import zlib from "node:zlib";
+import { execSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ROOT = path.resolve(__dirname, "..");
+const CACHE_DIR = path.join(ROOT, ".cache", "upstream");
+const STM32_DIR = path.join(CACHE_DIR, "STM32_open_pin_data");
+const CH32_DIR = path.join(CACHE_DIR, "ch32-data");
+const OUT_DIR = path.join(ROOT, "src-tauri", "data");
+
+const DO_PULL = process.argv.includes("--pull");
+
+// Hand-curated IDs in src-tauri/src/catalog.rs that we preserve directly (avoid duplicate rows)
+const HAND_CURATED_SKIP_CH32 = new Set(["CH32V307VCT6", "CH32X035G8U6"]);
+// Map STM32 XML RefName -> canonical hand-curated ID & part_number so existing projects & tests upgrade seamlessly
+const STM32_CANONICAL_ID_MAP = new Map([
+  ["STM32F407VGTx", { id: "stm32f407vgt6", partNumber: "STM32F407VGT6" }],
+  ["STM32H743VITx", { id: "stm32h743vit6", partNumber: "STM32H743VIT6" }],
+  ["STM32F103C8Tx", { id: "stm32f103c8t6", partNumber: "STM32F103C8T6" }],
+]);
+
+function runGit(cmd, cwd) {
+  execSync(cmd, { cwd, stdio: "inherit" });
+}
+
+function ensureUpstreamRepos() {
+  fs.mkdirSync(CACHE_DIR, { recursive: true });
+  const repos = [
+    {
+      name: "STM32_open_pin_data",
+      dir: STM32_DIR,
+      url: "https://github.com/STMicroelectronics/STM32_open_pin_data.git",
+    },
+    {
+      name: "ch32-data",
+      dir: CH32_DIR,
+      url: "https://github.com/ch32-rs/ch32-data.git",
+    },
+  ];
+  for (const r of repos) {
+    if (!fs.existsSync(r.dir)) {
+      console.log(`[sync] Cloning ${r.name}...`);
+      runGit(`git clone --depth 1 ${r.url} "${r.dir}"`, CACHE_DIR);
+    } else if (DO_PULL) {
+      console.log(`[sync] Pulling latest ${r.name}...`);
+      runGit("git pull --ff-only", r.dir);
+    }
+  }
+}
+
+function getGitRev(dir) {
+  try {
+    return execSync("git rev-parse --short HEAD", { cwd: dir, encoding: "utf8" }).trim();
+  } catch {
+    return "unknown";
+  }
+}
+
+// ============================================================================
+// Package classification & pin layout helpers
+// ============================================================================
+
+function classifyPackageType(pkgName) {
+  const u = (pkgName || "").toUpperCase();
+  if (
+    u.includes("BGA") ||
+    u.includes("WLCSP") ||
+    u.includes("CSP") ||
+    u.includes("LGA") ||
+    u.includes("FBGA")
+  ) {
+    return "BGA";
+  }
+  if (
+    u.includes("TSSOP") ||
+    u.includes("SSOP") ||
+    u.includes("QSOP") ||
+    u.includes("SOIC") ||
+    u.includes("MSOP") ||
+    u.includes("SOP") ||
+    u.includes("SO8") ||
+    u.includes("DIP")
+  ) {
+    return "DUAL";
+  }
+  if (u.includes("QFN") || u.includes("DFN") || u.includes("QFPN")) {
+    return "QFN";
+  }
+  return "LQFP";
+}
+
+function parsePinCountFromPackage(pkgName, fallbackCount) {
+  const m = (pkgName || "").match(/(\d+)/);
+  if (m) {
+    const n = parseInt(m[1], 10);
+    if (n >= 4 && n <= 600) return n;
+  }
+  return fallbackCount;
+}
+
+function computeQuadOrDualSideOrder(posNum, totalPins, pkgType) {
+  if (pkgType === "DUAL") {
+    const half = Math.ceil(totalPins / 2);
+    if (posNum <= half) {
+      return { side: "left", order: posNum };
+    }
+    return { side: "right", order: Math.max(1, totalPins + 1 - posNum) };
+  }
+  // Standard 4-sided counter-clockwise LQFP / QFN
+  const perSide = Math.ceil(totalPins / 4);
+  if (posNum <= perSide) {
+    return { side: "left", order: posNum };
+  }
+  if (posNum <= perSide * 2) {
+    return { side: "bottom", order: posNum - perSide };
+  }
+  if (posNum <= perSide * 3) {
+    return { side: "right", order: Math.max(1, perSide * 3 + 1 - posNum) };
+  }
+  return { side: "top", order: Math.max(1, perSide * 4 + 1 - posNum) };
+}
+
+function normalizeGpioName(rawName) {
+  // e.g. "PC14-OSC32_IN (PC14)" or "PH0-OSC_IN" or "PA13 (JTMS/SWDIO)" -> "PC14", "PH0", "PA13"
+  const m = rawName.match(/^(P[A-Z]\d{1,2})\b/);
+  if (m) return m[1];
+  const paren = rawName.match(/\((P[A-Z]\d{1,2})\)/);
+  if (paren) return paren[1];
+  return rawName.trim();
+}
+
+function classifyPinKind(xmlType, rawName) {
+  const t = (xmlType || "").toLowerCase();
+  const u = (rawName || "").toUpperCase();
+  if (t === "power" || /^(VDD|VDDA|VBAT|VREF|VCAP|VBUS|VSW|VFB|VPP|VDDIO|VDDUSB|VDDMMC|VLCD|VSMPS|VDDSMPS|VDDRF|VDDD)/.test(u)) {
+    if (u.startsWith("VSS") || u === "GND" || u === "AGND" || u === "PGND" || u === "EPAD") {
+      return "ground";
+    }
+    return "power";
+  }
+  if (u.startsWith("VSS") || u === "GND") return "ground";
+  if (t === "reset" || u === "NRST" || u === "RESET" || u === "RST") return "reset";
+  if (t === "boot" || u.startsWith("BOOT")) return "boot";
+  if (t === "monoio" || t === "nc") return "special";
+  if (u.includes("OSC_IN") || u.includes("OSC_OUT") || u.includes("OSC32")) {
+    if (/^P[A-Z]\d+/.test(u)) return "gpio";
+    return "clock";
+  }
+  if (t === "i/o" || /^P[A-Z]\d+/.test(u)) return "gpio";
+  if (u.startsWith("ANA") || u.includes("VREF") || u.includes("ADC")) return "analog";
+  return "special";
+}
+
+// ============================================================================
+// STM32 signal parser & peripheral aggregator
+// ============================================================================
+
+function parseStm32Signal(rawSig) {
+  if (!rawSig || rawSig === "GPIO") return null;
+
+  // Debug / SYS
+  if (
+    rawSig.startsWith("SYS_JT") ||
+    rawSig.startsWith("SYS_SW") ||
+    rawSig.startsWith("DEBUG_") ||
+    rawSig === "SYS_TRACED0" ||
+    rawSig === "SYS_TRACECLK"
+  ) {
+    const sig = rawSig.replace(/^(SYS_|DEBUG_)/, "");
+    return {
+      instance: "DEBUG",
+      signal: sig,
+      ptype: "DEBUG",
+      category: "debug",
+    };
+  }
+
+  // RCC oscillators
+  if (
+    rawSig.startsWith("RCC_OSC") ||
+    rawSig.startsWith("RCC_MCO") ||
+    rawSig === "RCC_CK_IN"
+  ) {
+    const sig = rawSig.replace(/^RCC_/, "");
+    return {
+      instance: "RCC",
+      signal: sig,
+      ptype: "RCC",
+      category: "crystal",
+    };
+  }
+
+  // USB OTG HS / FS / DRD / UCPD
+  if (rawSig.startsWith("USB_OTG_HS_")) {
+    const sig = rawSig.slice("USB_OTG_HS_".length);
+    return { instance: "USB_OTG_HS", signal: sig, ptype: "USB_HS", category: "peripheral" };
+  }
+  if (rawSig.startsWith("USB_OTG_FS_")) {
+    const sig = rawSig.slice("USB_OTG_FS_".length);
+    return { instance: "USB_OTG_FS", signal: sig, ptype: "USB_FS", category: "peripheral" };
+  }
+  if (rawSig.startsWith("USB_DRD_FS_")) {
+    const sig = rawSig.slice("USB_DRD_FS_".length);
+    return { instance: "USB_DRD_FS", signal: sig, ptype: "USB_FS", category: "peripheral" };
+  }
+  if (rawSig.startsWith("USB_") && !rawSig.startsWith("USBPD_")) {
+    const sig = rawSig.slice("USB_".length);
+    return { instance: "USB", signal: sig, ptype: "USB_FS", category: "peripheral" };
+  }
+
+  // Ethernet
+  if (rawSig.startsWith("ETH_") || rawSig.startsWith("ETH1_") || rawSig.startsWith("ETH2_")) {
+    const idx = rawSig.indexOf("_");
+    return {
+      instance: rawSig.slice(0, idx),
+      signal: rawSig.slice(idx + 1),
+      ptype: "ETH",
+      category: "peripheral",
+    };
+  }
+
+  // SDIO / SDMMC
+  if (/^(SDIO|SDMMC\d*)_/.test(rawSig)) {
+    const idx = rawSig.indexOf("_");
+    return {
+      instance: rawSig.slice(0, idx),
+      signal: rawSig.slice(idx + 1),
+      ptype: "SDIO",
+      category: "peripheral",
+    };
+  }
+
+  // UART / USART / LPUART
+  if (/^(USART\d+|UART\d+|LPUART\d+)_/.test(rawSig)) {
+    const idx = rawSig.indexOf("_");
+    return {
+      instance: rawSig.slice(0, idx),
+      signal: rawSig.slice(idx + 1),
+      ptype: "UART",
+      category: "peripheral",
+    };
+  }
+
+  // I2C / FMPI2C / I3C
+  if (/^(I2C\d+|FMPI2C\d+|I3C\d+)_/.test(rawSig)) {
+    const idx = rawSig.indexOf("_");
+    return {
+      instance: rawSig.slice(0, idx),
+      signal: rawSig.slice(idx + 1),
+      ptype: "I2C",
+      category: "peripheral",
+    };
+  }
+
+  // SPI / QSPI / OCTOSPI / XSPI
+  if (/^(SPI\d+|QUADSPI\d*|OCTOSPI\d*|OCTOSPIM_P\d|XSPI\d*)_/.test(rawSig)) {
+    const m = rawSig.match(/^(OCTOSPIM_P\d+|QUADSPI\d*|OCTOSPI\d*|XSPI\d*|SPI\d+)_(.+)$/);
+    if (m) {
+      return {
+        instance: m[1],
+        signal: m[2],
+        ptype: "SPI",
+        category: "peripheral",
+      };
+    }
+  }
+
+  // CAN / FDCAN
+  if (/^(FD)?CAN\d*_/.test(rawSig)) {
+    const idx = rawSig.indexOf("_");
+    return {
+      instance: rawSig.slice(0, idx),
+      signal: rawSig.slice(idx + 1),
+      ptype: "CAN",
+      category: "peripheral",
+    };
+  }
+
+  // Timers (PWM channels)
+  if (/^(LPTIM\d+|TIM\d+|HRTIM\d*)_/.test(rawSig)) {
+    const idx = rawSig.indexOf("_");
+    const sig = rawSig.slice(idx + 1);
+    if (/^CH\d+N?$|^OUT\d*$|^CHA\d|^CHB\d/.test(sig)) {
+      return {
+        instance: rawSig.slice(0, idx),
+        signal: sig,
+        ptype: "PWM",
+        category: "peripheral",
+      };
+    }
+    return null; // skip ETR/BKIN noise to keep compact & clean
+  }
+
+  // ADC / DAC
+  if (/^ADC\d*_IN/.test(rawSig)) {
+    const idx = rawSig.indexOf("_");
+    return {
+      instance: rawSig.slice(0, idx),
+      signal: rawSig.slice(idx + 1),
+      ptype: "ADC",
+      category: "peripheral",
+    };
+  }
+  if (/^DAC\d*_OUT/.test(rawSig)) {
+    const idx = rawSig.indexOf("_");
+    return {
+      instance: rawSig.slice(0, idx),
+      signal: rawSig.slice(idx + 1),
+      ptype: "DAC",
+      category: "peripheral",
+    };
+  }
+
+  // I2S / SAI / DCMI / LTDC / FSMC / FMC
+  if (/^(I2S\d+|SAI\d+)_/.test(rawSig)) {
+    const idx = rawSig.indexOf("_");
+    return {
+      instance: rawSig.slice(0, idx),
+      signal: rawSig.slice(idx + 1),
+      ptype: "I2S",
+      category: "peripheral",
+    };
+  }
+  if (/^(DCMI|PSSI)_/.test(rawSig)) {
+    const idx = rawSig.indexOf("_");
+    return {
+      instance: rawSig.slice(0, idx),
+      signal: rawSig.slice(idx + 1),
+      ptype: "DCMI",
+      category: "peripheral",
+    };
+  }
+
+  return null;
+}
+
+function buildPeripheralSpecsFromMap(instSignals, ipVersions = new Map()) {
+  const specs = [];
+  for (const [instance, info] of instSignals.entries()) {
+    const ptype = info.ptype;
+    if (ptype === "DEBUG" || ptype === "RCC") continue;
+
+    const sigNames = [...info.signals].sort();
+    const caps = [];
+    const signals = [];
+    let requiresHse = false;
+    let requiredClockMhz = null;
+    let clockTolerancePct = null;
+
+    if (ptype === "UART") {
+      caps.push("uart", "async", "bidirectional", "tx_rx");
+      if (sigNames.includes("RTS") && sigNames.includes("CTS")) caps.push("flow_control");
+      for (const s of sigNames) {
+        if (["TX", "RX", "CTS", "RTS", "CK", "DE"].includes(s)) {
+          signals.push({ name: s, required: s === "TX" || s === "RX" });
+        }
+      }
+      if (!signals.some((s) => s.name === "TX") || !signals.some((s) => s.name === "RX")) continue;
+    } else if (ptype === "I2C") {
+      caps.push("i2c", "master", "slave");
+      for (const s of sigNames) {
+        if (["SCL", "SDA", "SMBA"].includes(s)) {
+          signals.push({ name: s, required: s === "SCL" || s === "SDA" });
+        }
+      }
+      if (!signals.some((s) => s.name === "SCL") || !signals.some((s) => s.name === "SDA")) continue;
+    } else if (ptype === "SPI") {
+      caps.push("spi", "master", "slave");
+      if (/QSPI|QUADSPI|OCTOSPI|XSPI/i.test(instance)) caps.push("qspi");
+      for (const s of sigNames) {
+        if (["SCK", "MISO", "MOSI", "NSS", "CLK", "BK1_NCS", "NCS", "IO0", "IO1", "IO2", "IO3"].includes(s)) {
+          const req = ["SCK", "MISO", "MOSI", "CLK", "IO0", "IO1"].includes(s);
+          signals.push({ name: s, required: req });
+        }
+      }
+      if (signals.length < 2) continue;
+    } else if (ptype === "USB_HS") {
+      caps.push("usb_hs", "device", "host");
+      const hasDmDp = sigNames.includes("DM") && sigNames.includes("DP");
+      const hasUlpi = sigNames.some((s) => s.startsWith("ULPI_"));
+      // On STM32, USB_OTG_HS DM/DP pins only drive an embedded FS (12Mbps) PHY unless USBPHYC IP exists!
+      // Only set builtin_phy when explicitly confirmed (USBPHYC IP on STM32, or WCH USB_20H built-in HS PHY).
+      if (info.builtinPhy === true) {
+        caps.push("builtin_phy");
+        if (hasDmDp) {
+          signals.push({ name: "DM", required: true }, { name: "DP", required: true });
+        } else {
+          signals.push({ name: "DM", required: true }, { name: "DP", required: true });
+        }
+        if (sigNames.includes("ID")) signals.push({ name: "ID", required: false });
+        if (sigNames.includes("VBUS")) signals.push({ name: "VBUS", required: false });
+      } else if (hasUlpi) {
+        caps.push("ulpi_phy");
+        for (const s of sigNames) {
+          if (s.startsWith("ULPI_")) {
+            signals.push({ name: s, required: true });
+          }
+        }
+      } else if (hasDmDp) {
+        // Embedded FS PHY only on HS core without ULPI pins broken out
+        caps.push("fs_phy_only");
+        signals.push({ name: "DM", required: true }, { name: "DP", required: true });
+      } else {
+        continue;
+      }
+      requiresHse = true;
+      requiredClockMhz = 48.0;
+      clockTolerancePct = 0.25;
+    } else if (ptype === "USB_FS") {
+      caps.push("usb_fs", "device", "builtin_phy");
+      if (instance.includes("OTG") || sigNames.includes("ID")) caps.push("host", "otg");
+      if (sigNames.includes("DM")) signals.push({ name: "DM", required: true });
+      if (sigNames.includes("DP")) signals.push({ name: "DP", required: true });
+      if (sigNames.includes("ID")) signals.push({ name: "ID", required: false });
+      if (sigNames.includes("VBUS")) signals.push({ name: "VBUS", required: false });
+      if (signals.length < 2) continue;
+      requiresHse = true;
+      requiredClockMhz = 48.0;
+      clockTolerancePct = 0.25;
+    } else if (ptype === "ETH") {
+      const rmiiCore = ["CRS_DV", "REF_CLK", "RXD0", "RXD1", "TX_EN", "TXD0", "TXD1"];
+      const hasRmii =
+        rmiiCore.filter((k) => sigNames.includes(k) || sigNames.includes("RMII_" + k)).length >= 5;
+      const hasMii = sigNames.includes("RXD2") && sigNames.includes("TXD2");
+      if (hasRmii) caps.push("rmii");
+      if (hasMii) caps.push("mii");
+      if (!hasRmii && !hasMii) {
+        // e.g. CH32 10M built-in PHY (TXP/TXN/RXP/RXN)
+        if (info.builtinEthPhy) {
+          caps.push("builtin_10m_phy", "rmii");
+        } else {
+          continue;
+        }
+      }
+      for (const s of sigNames) {
+        const clean = s.replace(/^RMII_/, "");
+        const req = rmiiCore.includes(clean) || s === "MDC" || s === "MDIO";
+        if (req || s.startsWith("TX") || s.startsWith("RX")) {
+          signals.push({ name: s, required: req });
+        }
+      }
+      requiresHse = true;
+    } else if (ptype === "SDIO") {
+      caps.push("sdio", "1bit");
+      const has4bit = sigNames.includes("D1") && sigNames.includes("D2") && sigNames.includes("D3");
+      if (has4bit) caps.push("4bit");
+      for (const s of ["CK", "CLK", "CMD", "D0", "D1", "D2", "D3"]) {
+        if (sigNames.includes(s)) {
+          const is4 = ["D1", "D2", "D3"].includes(s);
+          signals.push({
+            name: s,
+            required: true,
+            ...(is4 ? { mode_tag: "4bit" } : {}),
+          });
+        }
+      }
+      if (signals.length < 3) continue;
+    } else if (ptype === "PWM") {
+      const chs = sigNames.filter((s) => /^CH\d+$/.test(s) || /^OUT\d*$/.test(s));
+      if (chs.length === 0) continue;
+      caps.push("pwm");
+      for (const s of chs.slice(0, 4)) {
+        signals.push({ name: s, required: true });
+      }
+    } else if (ptype === "CAN") {
+      caps.push("can");
+      if (instance.startsWith("FDCAN")) caps.push("fdcan");
+      for (const s of ["RX", "TX"]) {
+        if (sigNames.includes(s)) signals.push({ name: s, required: true });
+      }
+      if (signals.length < 2) continue;
+    } else if (ptype === "ADC") {
+      caps.push("adc");
+      for (const s of sigNames.slice(0, 16)) {
+        signals.push({ name: s, required: false });
+      }
+      if (signals.length === 0) continue;
+    } else if (ptype === "DAC") {
+      caps.push("dac");
+      for (const s of sigNames.slice(0, 2)) {
+        signals.push({ name: s, required: true });
+      }
+      if (signals.length === 0) continue;
+    } else if (ptype === "I2S") {
+      caps.push("i2s");
+      for (const s of sigNames.slice(0, 6)) {
+        signals.push({ name: s, required: ["CK", "WS", "SD", "SCK_A", "FS_A", "SD_A"].includes(s) });
+      }
+      if (signals.length < 2) continue;
+    } else if (ptype === "DCMI") {
+      caps.push("dcmi");
+      for (const s of sigNames.slice(0, 12)) {
+        signals.push({ name: s, required: ["PIXCLK", "HSYNC", "VSYNC"].includes(s) });
+      }
+      if (signals.length < 4) continue;
+    } else {
+      continue;
+    }
+
+    const spec = {
+      instance,
+      peripheral_type: ptype,
+      capabilities: caps,
+      signals,
+      remap_groups: info.remapGroups || [],
+      requires_hse: requiresHse,
+      required_clock_mhz: requiredClockMhz,
+      clock_tolerance_pct: clockTolerancePct,
+      note: ipVersions.get(instance) ? `IP ${ipVersions.get(instance)}` : null,
+    };
+    specs.push(spec);
+  }
+  specs.sort((a, b) => a.instance.localeCompare(b.instance));
+  return specs;
+}
+
+// ============================================================================
+// Family-based ClockSpec mapping (STM32 & CH32)
+// ============================================================================
+
+function buildStm32ClockSpec(family, maxFreqMhz, hsePins, lsePins) {
+  const f = (family || "").toUpperCase();
+  const maxSys = Math.max(16, maxFreqMhz || 64);
+
+  // Linux-class MPUs have complex multi-PLL clock trees; mark partial
+  if (f.startsWith("STM32MP")) return null;
+
+  let hsi = 16.0;
+  let lsi = 32.0;
+  let hseMin = 4.0;
+  let hseMax = 48.0;
+  let hseDef = 8.0;
+  let maxApb1 = maxSys;
+  let maxApb2 = maxSys;
+  let vcoMin = 64.0;
+  let vcoMax = 344.0;
+  let pllm = [1, 16];
+  let plln = [8, 256];
+  let pllp = [2, 4, 6, 8];
+  let pllq = [2, 4, 6, 8];
+
+  if (f === "STM32F1") {
+    hsi = 8.0;
+    lsi = 40.0;
+    hseMax = 16.0;
+    maxApb1 = Math.min(36.0, maxSys / 2);
+    maxApb2 = maxSys;
+    vcoMin = 16.0;
+    vcoMax = 144.0;
+    pllm = [1, 2];
+    plln = [2, 16];
+    pllp = [1, 2];
+    pllq = [1, 2, 3];
+  } else if (f === "STM32F0" || f === "STM32F3") {
+    hsi = 8.0;
+    lsi = 40.0;
+    hseMax = 32.0;
+    maxApb1 = f === "STM32F3" ? Math.min(36.0, maxSys / 2) : maxSys;
+    maxApb2 = maxSys;
+    vcoMin = 16.0;
+    vcoMax = 144.0;
+    pllm = [1, 16];
+    plln = [2, 16];
+    pllp = [1, 2];
+    pllq = [1, 2, 3];
+  } else if (f === "STM32F2" || f === "STM32F4") {
+    hsi = 16.0;
+    lsi = 32.0;
+    hseMax = 26.0;
+    maxApb1 = Math.min(45.0, Math.round(maxSys / 4) || 42.0);
+    maxApb2 = Math.min(90.0, Math.round(maxSys / 2) || 84.0);
+    vcoMin = 100.0;
+    vcoMax = 432.0;
+    pllm = [2, 63];
+    plln = [50, 432];
+    pllp = [2, 4, 6, 8];
+    pllq = [2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15];
+  } else if (f === "STM32F7") {
+    hsi = 16.0;
+    hseMax = 26.0;
+    maxApb1 = 54.0;
+    maxApb2 = 108.0;
+    vcoMin = 100.0;
+    vcoMax = 432.0;
+    pllm = [2, 63];
+    plln = [50, 432];
+    pllp = [2, 4, 6, 8];
+    pllq = [2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15];
+  } else if (f === "STM32H7" || f === "STM32N6") {
+    hsi = 64.0;
+    hseMax = 48.0;
+    hseDef = 25.0;
+    maxApb1 = Math.min(137.5, maxSys / 4);
+    maxApb2 = Math.min(137.5, maxSys / 4);
+    vcoMin = 192.0;
+    vcoMax = 960.0;
+    pllm = [1, 63];
+    plln = [4, 512];
+    pllp = [1, 2, 4, 6, 8];
+    pllq = [2, 4, 6, 8, 10, 12, 16, 20];
+  } else if (f === "STM32H5") {
+    hsi = 64.0;
+    hseMax = 50.0;
+    hseDef = 25.0;
+    maxApb1 = maxSys;
+    maxApb2 = maxSys;
+    vcoMin = 192.0;
+    vcoMax = 836.0;
+    pllm = [1, 63];
+    plln = [4, 512];
+    pllp = [1, 2, 4, 6, 8];
+    pllq = [2, 4, 6, 8, 10, 12, 16];
+  } else if (f === "STM32C0") {
+    hsi = 48.0;
+    lsi = 32.0;
+    hseMax = 48.0;
+    maxApb1 = maxSys;
+    maxApb2 = maxSys;
+    vcoMin = 16.0;
+    vcoMax = 96.0;
+    pllm = [1, 8];
+    plln = [1, 16];
+    pllp = [1, 2, 4];
+    pllq = [1, 2];
+  } else if (f === "STM32G0" || f === "STM32G4") {
+    hsi = 16.0;
+    hseMax = 48.0;
+    maxApb1 = maxSys;
+    maxApb2 = maxSys;
+    vcoMin = 64.0;
+    vcoMax = 344.0;
+    pllm = [1, 16];
+    plln = [8, 127];
+    pllp = [2, 4, 6, 8];
+    pllq = [2, 4, 6, 8];
+  } else if (f.startsWith("STM32L") || f.startsWith("STM32U") || f.startsWith("STM32W")) {
+    hsi = 16.0;
+    lsi = 32.0;
+    hseMax = 48.0;
+    maxApb1 = maxSys;
+    maxApb2 = maxSys;
+    vcoMin = 64.0;
+    vcoMax = Math.max(192.0, maxSys * 4);
+    pllm = [1, 16];
+    plln = [8, 128];
+    pllp = [2, 4, 6, 8];
+    pllq = [2, 4, 6, 8];
+  }
+
+  return {
+    hsi_mhz: hsi,
+    lsi_khz: lsi,
+    hse_min_mhz: hseMin,
+    hse_max_mhz: hseMax,
+    hse_default_mhz: hseDef,
+    hse_pins: hsePins,
+    lse_pins: lsePins,
+    max_sysclk_mhz: maxSys,
+    max_ahb_mhz: maxSys,
+    max_apb1_mhz: Math.max(16.0, maxApb1),
+    max_apb2_mhz: Math.max(16.0, maxApb2),
+    vco_min_mhz: vcoMin,
+    vco_max_mhz: vcoMax,
+    pllm_range: pllm,
+    plln_range: plln,
+    pllp_options: pllp,
+    pllq_options: pllq,
+    usb_requires_48mhz: true,
+    usb_tolerance_pct: 0.25,
+  };
+}
+
+function buildCh32ClockSpec(partNumber, maxFreqMhz, hasPins) {
+  const u = partNumber.toUpperCase();
+  const maxSys = maxFreqMhz || 48;
+  const hsePins = hasPins.has("PD0") && hasPins.has("PD1")
+    ? ["PD0", "PD1"]
+    : hasPins.has("PA1") && hasPins.has("PA2")
+      ? ["PA1", "PA2"]
+      : [];
+  const lsePins = hasPins.has("PC14") && hasPins.has("PC15") ? ["PC14", "PC15"] : [];
+
+  if (u.startsWith("CH32V003") || u.startsWith("CH32V00") || u.startsWith("CH641")) {
+    return {
+      hsi_mhz: 24.0,
+      lsi_khz: 128.0,
+      hse_min_mhz: 4.0,
+      hse_max_mhz: 25.0,
+      hse_default_mhz: 24.0,
+      hse_pins: hsePins,
+      lse_pins: [],
+      max_sysclk_mhz: maxSys,
+      max_ahb_mhz: maxSys,
+      max_apb1_mhz: maxSys,
+      max_apb2_mhz: maxSys,
+      vco_min_mhz: 24.0,
+      vco_max_mhz: 96.0,
+      pllm_range: [1, 2],
+      plln_range: [2, 4],
+      pllp_options: [1, 2],
+      pllq_options: [1, 2],
+      usb_requires_48mhz: false,
+      usb_tolerance_pct: 1.0,
+    };
+  }
+  if (u.startsWith("CH32X0")) {
+    return {
+      hsi_mhz: 48.0,
+      lsi_khz: 40.0,
+      hse_min_mhz: 4.0,
+      hse_max_mhz: 32.0,
+      hse_default_mhz: 8.0,
+      hse_pins: hsePins,
+      lse_pins: lsePins,
+      max_sysclk_mhz: maxSys,
+      max_ahb_mhz: maxSys,
+      max_apb1_mhz: maxSys,
+      max_apb2_mhz: maxSys,
+      vco_min_mhz: 24.0,
+      vco_max_mhz: 96.0,
+      pllm_range: [1, 2],
+      plln_range: [1, 6],
+      pllp_options: [1, 2],
+      pllq_options: [1, 2],
+      usb_requires_48mhz: true,
+      usb_tolerance_pct: 0.25,
+    };
+  }
+  // CH32V103 / V20x / V30x / L103 / F103 / F20x / CH57x/58x/59x
+  const isHigh = maxSys >= 120;
+  return {
+    hsi_mhz: 8.0,
+    lsi_khz: 40.0,
+    hse_min_mhz: 3.0,
+    hse_max_mhz: 32.0,
+    hse_default_mhz: 8.0,
+    hse_pins: hsePins,
+    lse_pins: lsePins,
+    max_sysclk_mhz: maxSys,
+    max_ahb_mhz: maxSys,
+    max_apb1_mhz: isHigh ? Math.min(72.0, maxSys / 2) : Math.min(48.0, maxSys),
+    max_apb2_mhz: maxSys,
+    vco_min_mhz: 32.0,
+    vco_max_mhz: Math.max(144.0, maxSys * 2),
+    pllm_range: [1, 2],
+    plln_range: [2, 18],
+    pllp_options: [1, 2],
+    pllq_options: [1, 2, 3],
+    usb_requires_48mhz: true,
+    usb_tolerance_pct: 0.25,
+  };
+}
+
+// ============================================================================
+// Compact device & summary builders
+// ============================================================================
+
+function computePeriphCounts(peripherals) {
+  let usb_hs = 0;
+  let usb_hs_builtin_phy = false;
+  let usb_fs = 0;
+  let eth_rmii = 0;
+  let sdio = 0;
+  let uart = 0;
+  let i2c = 0;
+  let spi = 0;
+  let pwm = 0;
+  let can = 0;
+  let adc = 0;
+  let dac = 0;
+
+  for (const p of peripherals) {
+    switch (p.peripheral_type) {
+      case "USB_HS":
+        usb_hs++;
+        if (p.capabilities.includes("builtin_phy")) usb_hs_builtin_phy = true;
+        break;
+      case "USB_FS":
+        usb_fs++;
+        break;
+      case "ETH":
+        if (p.capabilities.includes("rmii") || p.capabilities.includes("builtin_10m_phy")) {
+          eth_rmii++;
+        }
+        break;
+      case "SDIO":
+        sdio++;
+        break;
+      case "UART":
+        uart++;
+        break;
+      case "I2C":
+        i2c++;
+        break;
+      case "SPI":
+        spi++;
+        break;
+      case "PWM":
+        pwm++;
+        break;
+      case "CAN":
+        can++;
+        break;
+      case "ADC":
+        adc++;
+        break;
+      case "DAC":
+        dac++;
+        break;
+    }
+  }
+  return {
+    usb_hs,
+    usb_hs_builtin_phy,
+    usb_fs,
+    eth_rmii,
+    sdio,
+    uart,
+    i2c,
+    spi,
+    pwm,
+    can,
+    adc,
+    dac,
+  };
+}
+
+function makeSummary(device, shardName) {
+  const gpioCount = device.pins.filter(
+    (p) => !p.unrouted && !p.internal_use && p.kind === "gpio"
+  ).length;
+  return {
+    id: device.id,
+    part_number: device.part_number,
+    vendor: device.vendor,
+    series: device.series,
+    core: device.core,
+    max_freq_mhz: device.max_freq_mhz,
+    category: device.category,
+    package_name: device.package_name,
+    package_type: device.package_type,
+    pin_count: device.pin_count,
+    gpio_count: gpioCount,
+    flash_kb: device.flash_kb,
+    ram_kb: device.ram_kb,
+    voltage_min: device.voltage_min,
+    voltage_max: device.voltage_max,
+    internal_mcu: device.internal_mcu || null,
+    variants: device.variants || [],
+    coverage: device.coverage,
+    data_source: device.data_source,
+    summary: device.summary,
+    periph_counts: computePeriphCounts(device.peripherals),
+    shard: shardName,
+  };
+}
+
+// Compact category code to shrink ~3M AlternateFunction JSON entries
+const CAT_CODE = {
+  peripheral: "p",
+  gpio: "g",
+  debug: "d",
+  crystal: "c",
+  power: "w",
+  special: "s",
+};
+
+function compactPin(p) {
+  // Compact tuple-like object with short keys; Rust CompactPin decodes into PinDefinition
+  const out = {
+    i: p.id,
+    p: p.physical_pin,
+    g: p.gpio_name,
+    s: p.side[0], // l, b, r, t, u
+    o: p.order,
+    k: p.kind,
+  };
+  if (p.internal_mcu_pin) out.m = p.internal_mcu_pin;
+  if (p.is_strapping) out.st = 1;
+  if (p.strapping_note) out.sn = p.strapping_note;
+  if (p.unrouted) out.u = 1;
+  if (p.internal_use) out.iu = p.internal_use;
+  if (p.functions && p.functions.length > 0) {
+    // [signal, instance, ptype, catCode, remap_group?]
+    out.f = p.functions.map((f) => {
+      const c = CAT_CODE[f.category] || "p";
+      return f.remap_group
+        ? [f.signal, f.peripheral_instance, f.peripheral_type, c, f.remap_group]
+        : [f.signal, f.peripheral_instance, f.peripheral_type, c];
+    });
+  }
+  return out;
+}
+
+function stripDefaultsForCompact(device, templateMap) {
+  // Deduplicate identical (peripherals, pins) within a shard (Flash variants & boards!)
+  const bodyObj = {
+    peripherals: device.peripherals,
+    pins: device.pins.map(compactPin),
+  };
+  const bodyKey = JSON.stringify(bodyObj);
+  let tplId = templateMap.byKey.get(bodyKey);
+  if (tplId === undefined) {
+    tplId = templateMap.list.length;
+    templateMap.byKey.set(bodyKey, tplId);
+    templateMap.list.push(bodyObj);
+  }
+
+  return {
+    id: device.id,
+    part_number: device.part_number,
+    vendor: device.vendor,
+    series: device.series,
+    core: device.core,
+    max_freq_mhz: device.max_freq_mhz,
+    category: device.category,
+    package_name: device.package_name,
+    package_type: device.package_type,
+    pin_count: device.pin_count,
+    flash_kb: device.flash_kb,
+    ram_kb: device.ram_kb,
+    voltage_min: device.voltage_min,
+    voltage_max: device.voltage_max,
+    ...(device.internal_mcu ? { internal_mcu: device.internal_mcu } : {}),
+    ...(device.variants && device.variants.length ? { variants: device.variants } : {}),
+    coverage: device.coverage,
+    data_source: device.data_source,
+    summary: device.summary,
+    restrictions: device.restrictions || [],
+    tpl_id: tplId,
+    clock_spec: device.clock_spec || null,
+  };
+}
+
+// ============================================================================
+// 1. Parse STM32_open_pin_data MCU XMLs
+// ============================================================================
+
+function parseAttrMap(attrStr) {
+  const map = {};
+  const re = /([A-Za-z0-9_:-]+)="([^"]*)"/g;
+  let m;
+  while ((m = re.exec(attrStr)) !== null) {
+    map[m[1]] = m[2];
+  }
+  return map;
+}
+
+function expandRefName(refName) {
+  const m = refName.match(/^([^(]*)\(([^)]+)\)(.*)$/);
+  if (!m) return [refName];
+  const [, prefix, group, suffix] = m;
+  return group.split("-").map((ch) => `${prefix}${ch}${suffix}`);
+}
+
+function parseAllStm32Mcus() {
+  const mcuDir = path.join(STM32_DIR, "mcu");
+  const files = fs.readdirSync(mcuDir).filter((f) => f.endsWith(".xml")).sort();
+
+  const devices = [];
+  const byRefName = new Map();
+
+  for (const file of files) {
+    const xml = fs.readFileSync(path.join(mcuDir, file), "utf8");
+    const mcuMatch = xml.match(/<Mcu\s+([^>]+)>/);
+    if (!mcuMatch) continue;
+    const attrs = parseAttrMap(mcuMatch[1]);
+
+    const refName = attrs.RefName || file.replace(/\.xml$/i, "");
+    const family = attrs.Family || "STM32";
+    const line = attrs.Line || family;
+    const pkgName = attrs.Package || "LQFP64";
+    const pkgType = classifyPackageType(pkgName);
+
+    const cores = [...xml.matchAll(/<Core>([^<]+)<\/Core>/g)].map((m) =>
+      m[1].replace(/^ARM\s+/i, "Arm ").trim()
+    );
+    const core = cores.length > 1 ? [...new Set(cores)].join(" + ") : (cores[0] || "Arm Cortex-M");
+
+    const freqMatch = xml.match(/<Frequency>(\d+)<\/Frequency>/);
+    const maxFreq = freqMatch ? parseInt(freqMatch[1], 10) : 64;
+
+    const flashes = [...xml.matchAll(/<Flash>(\d+)<\/Flash>/g)].map((m) => parseInt(m[1], 10));
+    const rams = [...xml.matchAll(/<Ram>(\d+)<\/Ram>/g)].map((m) => parseInt(m[1], 10));
+    const ccmMatch = xml.match(/<CCMRam>(\d+)<\/CCMRam>/);
+    const ccmRam = ccmMatch ? parseInt(ccmMatch[1], 10) : 0;
+
+    const voltMatch = xml.match(/<Voltage\s+([^/>]+)\/>/);
+    let vMin = 1.8;
+    let vMax = 3.6;
+    if (voltMatch) {
+      const va = parseAttrMap(voltMatch[1]);
+      if (va.Min) vMin = parseFloat(va.Min) || 1.8;
+      if (va.Max) vMax = parseFloat(va.Max) || 3.6;
+    }
+
+    // Parse IPs for notes / USB HS PHY detection
+    const ipVersions = new Map();
+    let hasUsbHsPhyIp = false;
+    for (const m of xml.matchAll(/<IP\s+([^/>]+)\/>/g)) {
+      const ia = parseAttrMap(m[1]);
+      if (ia.InstanceName && ia.Version) {
+        ipVersions.set(ia.InstanceName, ia.Version);
+      }
+      const ipNameU = (ia.Name || "").toUpperCase();
+      const ipVerU = (ia.Version || "").toUpperCase();
+      if (
+        ipNameU.includes("USBPHYC") ||
+        ipNameU.includes("USB_HS_PHY") ||
+        ipVerU.includes("HSPHY") ||
+        (family === "STM32U5" && ipNameU === "USB_OTG_HS" && /U5[9A]|U5F|U5G/i.test(refName)) ||
+        (family === "STM32H7" && ipNameU === "USB_OTG_HS" && /H7[RS]/i.test(refName)) ||
+        (family === "STM32F7" && ipNameU === "USB_OTG_HS" && /F7[23]3/i.test(refName))
+      ) {
+        hasUsbHsPhyIp = true;
+      }
+    }
+
+    // Parse Pins
+    const rawPins = [];
+    const pinRe = /<Pin\s+([^>]+?)(?:\/>|>([\s\S]*?)<\/Pin>)/g;
+    let pm;
+    while ((pm = pinRe.exec(xml)) !== null) {
+      const pa = parseAttrMap(pm[1]);
+      const body = pm[2] || "";
+      const signals = [];
+      for (const sm of body.matchAll(/<Signal\s+([^/>]+)\/>/g)) {
+        const sa = parseAttrMap(sm[1]);
+        if (sa.Name) signals.push(sa.Name);
+      }
+      rawPins.push({
+        rawName: pa.Name || "",
+        position: (pa.Position || "").trim(),
+        xmlType: pa.Type || "",
+        signals,
+      });
+    }
+
+    const totalPins = parsePinCountFromPackage(pkgName, rawPins.length);
+    const instSignals = new Map();
+    const hsePins = [];
+    const lsePins = [];
+    const usedIds = new Map();
+
+    // Sort numeric pins ascending for clean layout
+    if (pkgType !== "BGA") {
+      rawPins.sort((a, b) => {
+        const na = parseInt(a.position, 10);
+        const nb = parseInt(b.position, 10);
+        if (!Number.isNaN(na) && !Number.isNaN(nb)) return na - nb;
+        return a.position.localeCompare(b.position);
+      });
+    }
+
+    const pins = [];
+    rawPins.forEach((rp, idx) => {
+      const gpio = normalizeGpioName(rp.rawName);
+      const kind = classifyPinKind(rp.xmlType, rp.rawName);
+
+      // Unique pin id
+      const baseId = kind === "gpio" ? gpio : `${gpio}_${rp.position || idx + 1}`;
+      const seenCount = usedIds.get(baseId) || 0;
+      usedIds.set(baseId, seenCount + 1);
+      const pinId = seenCount === 0 ? baseId : `${baseId}_${rp.position || seenCount + 1}`;
+
+      let side = "left";
+      let order = idx + 1;
+      if (pkgType !== "BGA") {
+        const posNum = parseInt(rp.position, 10) || idx + 1;
+        const so = computeQuadOrDualSideOrder(posNum, totalPins, pkgType);
+        side = so.side;
+        order = so.order;
+      }
+
+      const functions = [];
+      const seenFuncKey = new Set();
+      if (kind === "gpio") {
+        functions.push({
+          signal: "GPIO",
+          peripheral_instance: "GPIO",
+          peripheral_type: "GPIO",
+          category: "gpio",
+        });
+      }
+
+      let isStrapping = kind === "boot" || rp.rawName.toUpperCase().includes("BOOT");
+      let strappingNote = isStrapping ? "启动模式选择脚，注意上电电平" : null;
+
+      for (const rawSig of rp.signals) {
+        if (rawSig === "RCC_OSC_IN" || rawSig === "RCC_OSC_OUT" || rawSig === "RCC_OSCX_IN" || rawSig === "RCC_OSCX_OUT") {
+          if (!hsePins.includes(pinId)) hsePins.push(pinId);
+        }
+        if (rawSig === "RCC_OSC32_IN" || rawSig === "RCC_OSC32_OUT") {
+          if (!lsePins.includes(pinId)) lsePins.push(pinId);
+        }
+        if (rawSig.includes("SWDIO") || rawSig.includes("SWCLK")) {
+          isStrapping = true;
+          strappingNote = "默认 SWD 调试接口，复用将失去在线调试能力";
+        }
+
+        const parsed = parseStm32Signal(rawSig);
+        if (!parsed) continue;
+        const fkey = `${parsed.instance}|${parsed.signal}`;
+        if (seenFuncKey.has(fkey)) continue;
+        seenFuncKey.add(fkey);
+
+        functions.push({
+          signal: parsed.signal,
+          peripheral_instance: parsed.instance,
+          peripheral_type: parsed.ptype,
+          category: parsed.category,
+        });
+
+        if (!instSignals.has(parsed.instance)) {
+          instSignals.set(parsed.instance, {
+            ptype: parsed.ptype,
+            signals: new Set(),
+            builtinPhy: parsed.instance === "USB_OTG_HS" && hasUsbHsPhyIp,
+          });
+        }
+        instSignals.get(parsed.instance).signals.add(parsed.signal);
+      }
+
+      pins.push({
+        id: pinId,
+        physical_pin: rp.position || String(idx + 1),
+        gpio_name: gpio,
+        side,
+        order,
+        kind,
+        is_strapping: isStrapping,
+        strapping_note: strappingNote,
+        unrouted: false,
+        internal_use: null,
+        functions,
+      });
+    });
+
+    const peripherals = buildPeripheralSpecsFromMap(instSignals, ipVersions);
+    // Add DEBUG & OSC peripheral instances so requirement solver matches SWD & HSE cleanly
+    const swdPin = pins.find((p) => p.functions.some((f) => f.peripheral_type === "DEBUG" && f.signal.includes("SWDIO")));
+    const swclkPin = pins.find((p) => p.functions.some((f) => f.peripheral_type === "DEBUG" && f.signal.includes("SWCLK")));
+    if (swdPin && swclkPin) {
+      const swdioSig = swdPin.functions.find((f) => f.peripheral_type === "DEBUG" && f.signal.includes("SWDIO")).signal;
+      const swclkSig = swclkPin.functions.find((f) => f.peripheral_type === "DEBUG" && f.signal.includes("SWCLK")).signal;
+      peripherals.push({
+        instance: "DEBUG",
+        peripheral_type: "DEBUG",
+        capabilities: ["swd", "debug"],
+        signals: [
+          { name: swdioSig, required: true },
+          { name: swclkSig, required: true },
+        ],
+        remap_groups: [],
+        requires_hse: false,
+        required_clock_mhz: null,
+        clock_tolerance_pct: null,
+        note: "SWD 在线调试接口",
+      });
+    }
+    if (hsePins.length >= 2) {
+      const p0 = pins.find((p) => p.id === hsePins[0]);
+      const p1 = pins.find((p) => p.id === hsePins[1]);
+      if (p0 && p1) {
+        for (const [pinObj, sigName] of [
+          [p0, "OSC_IN"],
+          [p1, "OSC_OUT"],
+        ]) {
+          if (!pinObj.functions.some((f) => f.peripheral_instance === "OSC" && f.signal === sigName)) {
+            pinObj.functions.push({
+              signal: sigName,
+              peripheral_instance: "OSC",
+              peripheral_type: "OSC",
+              category: "crystal",
+            });
+          }
+        }
+        peripherals.push({
+          instance: "OSC",
+          peripheral_type: "OSC",
+          capabilities: ["hse", "crystal"],
+          signals: [
+            { name: "OSC_IN", required: true },
+            { name: "OSC_OUT", required: true },
+          ],
+          remap_groups: [],
+          requires_hse: false,
+          required_clock_mhz: null,
+          clock_tolerance_pct: null,
+          note: "外部高速主晶振",
+        });
+      }
+    }
+    const clockSpec = buildStm32ClockSpec(family, maxFreq, hsePins.slice(0, 2), lsePins.slice(0, 2));
+    const expandedNames = expandRefName(refName);
+
+    expandedNames.forEach((partName, variantIdx) => {
+      const mapped = STM32_CANONICAL_ID_MAP.get(partName);
+      const canonicalId = mapped ? mapped.id : partName;
+      const canonicalPart = mapped ? mapped.partNumber : partName;
+      const flashKb = flashes[variantIdx] ?? flashes[0] ?? 0;
+      const ramKb = (rams[variantIdx] ?? rams[0] ?? 0) + ccmRam;
+
+      const restrictions = [];
+      if (pkgType === "BGA") {
+        restrictions.push(`${pkgName} 球栅阵列封装，画布按行列球位展示。`);
+      }
+      const usbHs = peripherals.find((p) => p.peripheral_type === "USB_HS");
+      if (usbHs && !usbHs.capabilities.includes("builtin_phy")) {
+        restrictions.push("USB_OTG_HS 仅提供 ULPI 接口，高速模式需外接 ULPI PHY。");
+      }
+
+      const dev = {
+        id: canonicalId,
+        part_number: canonicalPart,
+        vendor: "STMicroelectronics",
+        series: family,
+        core,
+        max_freq_mhz: maxFreq,
+        category: "mcu_soc",
+        package_name: pkgName,
+        package_type: pkgType,
+        pin_count: totalPins,
+        flash_kb: flashKb,
+        ram_kb: ramKb,
+        voltage_min: vMin,
+        voltage_max: vMax,
+        internal_mcu: null,
+        variants: [],
+        coverage: {
+          package: "full",
+          pins: "full",
+          conflict_rules: "full",
+          clock_tree: clockSpec ? "full" : "partial",
+        },
+        data_source: "STMicroelectronics/STM32_open_pin_data",
+        summary: `${line} · ${core} ${maxFreq}MHz · ${flashKb}KB Flash / ${ramKb}KB RAM · ${pkgName}`,
+        restrictions,
+        peripherals,
+        pins,
+        clock_spec: clockSpec,
+      };
+      devices.push(dev);
+      byRefName.set(partName.toUpperCase(), dev);
+      byRefName.set(canonicalId.toUpperCase(), dev);
+    });
+  }
+
+  return { devices, byRefName };
+}
+
+// ============================================================================
+// 2. Parse STM32_open_pin_data official boards (*.ioc)
+// ============================================================================
+
+function parseStm32Boards(mcuByRefName) {
+  const boardsDir = path.join(STM32_DIR, "boards");
+  if (!fs.existsSync(boardsDir)) return [];
+  const files = fs.readdirSync(boardsDir).filter((f) => f.endsWith(".ioc")).sort();
+
+  const seenBoards = new Set();
+  const boards = [];
+
+  for (const file of files) {
+    // Filename pattern examples:
+    // A00_Nucleo_NUCLEO-F030R8_STM32F030R8_Board_AllConfig.ioc
+    // B01_Discovery_32F429IDISCOVERY_STM32F429ZI_Board_AllConfig.ioc
+    const txt = fs.readFileSync(path.join(boardsDir, file), "utf8");
+    const props = {};
+    for (const line of txt.split(/\r?\n/)) {
+      if (!line || line.startsWith("#")) continue;
+      const eq = line.indexOf("=");
+      if (eq < 0) continue;
+      props[line.slice(0, eq).trim()] = line.slice(eq + 1).trim();
+    }
+
+    const mcuName = props["Mcu.Name"] || props["Mcu.UserName"];
+    if (!mcuName) continue;
+
+    // Extract clean board name from filename
+    let boardName = file.replace(/\.ioc$/i, "");
+    boardName = boardName
+      .replace(/^[A-Z]\d+_(Nucleo|Discovery|Eval|Starter|DK|MB\d+)_/i, "")
+      .replace(/_Board_(AllConfig|Default|OnlyPower|.*)?$/i, "")
+      .replace(/_STM32[A-Z0-9]+$/i, "");
+    if (!boardName) boardName = file.replace(/\.ioc$/i, "");
+
+    const boardId = `ST_${boardName.replace(/[^A-Za-z0-9_-]/g, "_")}`;
+    if (seenBoards.has(boardId.toUpperCase())) continue;
+
+    // Resolve backing MCU
+    let baseMcu =
+      mcuByRefName.get(mcuName.toUpperCase()) ||
+      mcuByRefName.get(mcuName.toUpperCase().replace(/[0-9]$/, "X")) ||
+      null;
+    if (!baseMcu) {
+      // Prefix fallback (e.g. STM32F030R8T6 -> STM32F030R8Tx)
+      const prefix = mcuName.toUpperCase().slice(0, 12);
+      for (const [k, v] of mcuByRefName.entries()) {
+        if (k.startsWith(prefix)) {
+          baseMcu = v;
+          break;
+        }
+      }
+    }
+    if (!baseMcu) continue;
+
+    seenBoards.add(boardId.toUpperCase());
+
+    // Extract onboard pin labels (LEDs, Buttons, ST-Link VCP, Osc, etc.)
+    const boardPinLabels = new Map();
+    for (const [k, v] of Object.entries(props)) {
+      const m = k.match(/^(P[A-Z]\d+)(?:-[^.]*)?\.GPIO_Label$/);
+      if (m && v) {
+        boardPinLabels.set(m[1], v.replace(/\\:/g, ":"));
+      }
+    }
+
+    const pins = baseMcu.pins.map((p) => {
+      const lbl = boardPinLabels.get(p.gpio_name);
+      if (!lbl) return p;
+      // Only mark crystal/debug/power-critical onboard items as note, keep GPIO assignable unless crystal
+      return {
+        ...p,
+        strapping_note: p.strapping_note
+          ? `${p.strapping_note}；板载连接：${lbl}`
+          : `板载外设：${lbl}`,
+      };
+    });
+
+    const boardHighlights = [...boardPinLabels.entries()]
+      .slice(0, 6)
+      .map(([pin, lbl]) => `${pin}(${lbl})`)
+      .join("、");
+
+    const restrictions = [...baseMcu.restrictions];
+    if (boardHighlights) {
+      restrictions.unshift(`板载默认外设连接：${boardHighlights}${boardPinLabels.size > 6 ? ` 等 ${boardPinLabels.size} 脚` : ""}`);
+    }
+
+    boards.push({
+      ...baseMcu,
+      id: boardId,
+      part_number: boardName,
+      category: "dev_board",
+      internal_mcu: baseMcu.part_number,
+      data_source: "STMicroelectronics/STM32_open_pin_data (boards)",
+      summary: `ST 官方开发板 (${baseMcu.part_number}, ${baseMcu.package_name}, ${baseMcu.max_freq_mhz}MHz, ${baseMcu.flash_kb}KB Flash)`,
+      restrictions,
+      pins,
+    });
+  }
+
+  return boards;
+}
+
+// ============================================================================
+// 3. Minimal robust YAML parser tailored for ch32-rs/ch32-data
+// ============================================================================
+
+function parseScalar(raw) {
+  let s = raw.trim();
+  // Strip inline comment outside quotes
+  if (!s.startsWith('"') && !s.startsWith("'")) {
+    const hashIdx = s.indexOf(" #");
+    if (hashIdx >= 0) s = s.slice(0, hashIdx).trim();
+  }
+  if (s === "" || s === "null" || s === "~") return null;
+  if (s === "true") return true;
+  if (s === "false") return false;
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    return s.slice(1, -1);
+  }
+  if (/^0b[01_]+$/i.test(s)) return parseInt(s.slice(2).replace(/_/g, ""), 2);
+  if (/^0x[0-9a-f_]+$/i.test(s)) return parseInt(s.slice(2).replace(/_/g, ""), 16);
+  if (/^-?\d+$/.test(s)) return parseInt(s, 10);
+  if (/^-?\d+\.\d+$/.test(s)) return parseFloat(s);
+  if (s.startsWith("{") && s.endsWith("}")) {
+    const obj = {};
+    const inner = s.slice(1, -1).trim();
+    if (!inner) return obj;
+    for (const part of inner.split(",")) {
+      const ci = part.indexOf(":");
+      if (ci > 0) {
+        obj[part.slice(0, ci).trim()] = parseScalar(part.slice(ci + 1));
+      }
+    }
+    return obj;
+  }
+  if (s.startsWith("[") && s.endsWith("]")) {
+    const inner = s.slice(1, -1).trim();
+    if (!inner) return [];
+    return inner.split(",").map((x) => parseScalar(x));
+  }
+  return s;
+}
+
+function parseSimpleYaml(text) {
+  const rawLines = text.split(/\r?\n/);
+  const lines = [];
+  for (const raw of rawLines) {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const indent = raw.match(/^ */)[0].length;
+    lines.push({ indent, text: trimmed });
+  }
+
+  let idx = 0;
+
+  function parseBlock(minIndent) {
+    if (idx >= lines.length) return null;
+    const isSeq = lines[idx].text.startsWith("- ") || lines[idx].text === "-";
+    if (isSeq) {
+      const arr = [];
+      const seqIndent = lines[idx].indent;
+      while (idx < lines.length && lines[idx].indent === seqIndent && (lines[idx].text.startsWith("- ") || lines[idx].text === "-")) {
+        const afterDash = lines[idx].text.slice(1).trim();
+        idx++;
+        if (!afterDash) {
+          arr.push(parseBlock(seqIndent + 1));
+          continue;
+        }
+        // Inline object starting after "- " like "- name: USART1"
+        const colonIdx = findKeyColon(afterDash);
+        if (colonIdx > 0 && !afterDash.startsWith("{") && !afterDash.startsWith('"') && !afterDash.startsWith("'")) {
+          const obj = {};
+          const k = afterDash.slice(0, colonIdx).trim();
+          const vRaw = afterDash.slice(colonIdx + 1).trim();
+          if (vRaw === "") {
+            obj[k] = idx < lines.length && lines[idx].indent > seqIndent ? parseBlock(seqIndent + 1) : null;
+          } else {
+            obj[k] = parseScalar(vRaw);
+          }
+          // Continue sibling keys indented > seqIndent
+          const itemIndent = seqIndent + 2;
+          while (idx < lines.length && lines[idx].indent >= itemIndent) {
+            if (lines[idx].indent > itemIndent) {
+              idx++;
+              continue;
+            }
+            const t = lines[idx].text;
+            const ci = findKeyColon(t);
+            if (ci < 0) {
+              idx++;
+              continue;
+            }
+            const key = t.slice(0, ci).trim();
+            const valRaw = t.slice(ci + 1).trim();
+            idx++;
+            if (valRaw === "") {
+              obj[key] = idx < lines.length && lines[idx].indent > itemIndent ? parseBlock(itemIndent + 1) : null;
+            } else {
+              obj[key] = parseScalar(valRaw);
+            }
+          }
+          arr.push(obj);
+        } else {
+          arr.push(parseScalar(afterDash));
+        }
+      }
+      return arr;
+    }
+
+    // Mapping block
+    const obj = {};
+    const mapIndent = lines[idx].indent;
+    while (idx < lines.length && lines[idx].indent >= minIndent) {
+      if (lines[idx].indent < mapIndent) break;
+      if (lines[idx].indent > mapIndent) {
+        idx++;
+        continue;
+      }
+      const t = lines[idx].text;
+      if (t.startsWith("- ")) break;
+      const ci = findKeyColon(t);
+      if (ci < 0) {
+        idx++;
+        continue;
+      }
+      const key = t.slice(0, ci).trim().replace(/^["']|["']$/g, "");
+      const valRaw = t.slice(ci + 1).trim();
+      idx++;
+      if (valRaw === "") {
+        obj[key] = idx < lines.length && lines[idx].indent > mapIndent ? parseBlock(mapIndent + 1) : null;
+      } else {
+        obj[key] = parseScalar(valRaw);
+      }
+    }
+    return obj;
+  }
+
+  function findKeyColon(str) {
+    let inSingle = false;
+    let inDouble = false;
+    for (let i = 0; i < str.length; i++) {
+      const c = str[i];
+      if (c === "'" && !inDouble) inSingle = !inSingle;
+      else if (c === '"' && !inSingle) inDouble = !inDouble;
+      else if (c === ":" && !inSingle && !inDouble) {
+        if (i + 1 === str.length || str[i + 1] === " ") return i;
+      }
+    }
+    return -1;
+  }
+
+  return parseBlock(0) || {};
+}
+
+function parseSizeKb(val) {
+  if (typeof val === "number") return Math.round(val / 1024);
+  if (!val) return 0;
+  const s = String(val).trim().toUpperCase();
+  const m = s.match(/(\d+(?:\.\d+)?)\s*(K|M)?/);
+  if (!m) return 0;
+  const n = parseFloat(m[1]);
+  if (m[2] === "M") return Math.round(n * 1024);
+  return Math.round(n);
+}
+
+function parseFreqMhz(val) {
+  if (typeof val === "number") return val;
+  if (!val) return 48;
+  const m = String(val).match(/(\d+)/);
+  return m ? parseInt(m[1], 10) : 48;
+}
+
+function parseVoltageRange(val) {
+  if (!val) return [2.5, 3.6];
+  const nums = [...String(val).matchAll(/(\d+\.\d+|\d+)/g)].map((m) => parseFloat(m[1]));
+  if (nums.length >= 2) return [Math.min(...nums), Math.max(...nums)];
+  if (nums.length === 1) return [Math.max(1.8, nums[0] - 0.3), nums[0] + 0.3];
+  return [2.5, 3.6];
+}
+
+function mapCh32PeripheralType(name, regKind) {
+  const u = (name || "").toUpperCase();
+  const rk = (regKind || "").toLowerCase();
+  if (/^U?S?ART\d*/.test(u) || rk === "usart" || rk === "uart") return "UART";
+  if (/^I2C\d*/.test(u) || rk === "i2c") return "I2C";
+  if (/^SPI\d*/.test(u) || rk === "spi") return "SPI";
+  if (u.includes("USBHS") || rk === "usbhs") return "USB_HS";
+  if (u.includes("USB") && !u.includes("USBPD")) return "USB_FS";
+  if (u.startsWith("ETH") || rk === "eth") return "ETH";
+  if (u.startsWith("SDIO") || rk === "sdio") return "SDIO";
+  if (/^CAN\d*/.test(u) || rk === "can") return "CAN";
+  if (/^TIM\d+/.test(u) || rk === "timer") return "PWM";
+  if (/^ADC\d*/.test(u) || rk === "adc") return "ADC";
+  if (/^DAC\d*/.test(u) || rk === "dac") return "DAC";
+  if (/^DVP/.test(u)) return "DCMI";
+  return null;
+}
+
+function inferCh32Series(name) {
+  const u = name.toUpperCase();
+  const m = u.match(/^(CH32[A-Z]\d|CH[56]\d)/);
+  if (m) return `${m[1]}xx`;
+  return "CH32";
+}
+
+function parseAllCh32Chips() {
+  const chipsDir = path.join(CH32_DIR, "data", "chips");
+  if (!fs.existsSync(chipsDir)) return [];
+
+  const yamlCache = new Map();
+  function loadYaml(absPath) {
+    if (yamlCache.has(absPath)) return yamlCache.get(absPath);
+    if (!fs.existsSync(absPath)) return null;
+    const parsed = parseSimpleYaml(fs.readFileSync(absPath, "utf8"));
+    yamlCache.set(absPath, parsed);
+    return parsed;
+  }
+
+  const files = fs
+    .readdirSync(chipsDir)
+    .filter((f) => f.endsWith(".yaml") && !f.startsWith("_"))
+    .sort();
+
+  const devices = [];
+
+  for (const file of files) {
+    const absPath = path.join(chipsDir, file);
+    const chip = loadYaml(absPath);
+    if (!chip || !chip.name) continue;
+
+    const raw = chip._raw || {};
+    const maxFreq = parseFreqMhz(raw.Freq || (chip.product_type && chip.product_type.match(/(\d+)M/)?.[1]) || 48);
+    let flashKb = parseSizeKb(raw.Flash);
+    let ramKb = parseSizeKb(raw.SRAM);
+
+    if (!flashKb && chip.memory_sizes) {
+      flashKb = parseSizeKb(chip.memory_sizes.USR_1 || chip.memory_sizes.FLASH || chip.memory_sizes.Flash);
+    }
+    if (!ramKb && chip.memory_sizes) {
+      ramKb = parseSizeKb(chip.memory_sizes.RAM || chip.memory_sizes.SRAM);
+    }
+    if (!flashKb && chip.memory && Array.isArray(chip.memory)) {
+      for (const m of chip.memory) {
+        if (m && m.kind === "flash" && typeof m.size === "number") flashKb += Math.round(m.size / 1024);
+        if (m && m.kind === "ram" && typeof m.size === "number") ramKb += Math.round(m.size / 1024);
+      }
+    }
+    if (!flashKb && chip.memory_ram_code_config?.total_flash) {
+      flashKb = parseSizeKb(chip.memory_ram_code_config.total_flash);
+    }
+
+    const [vMin, vMax] = parseVoltageRange(raw.VDD);
+    const coreObj = Array.isArray(chip.cores) && chip.cores[0] ? chip.cores[0] : {};
+    const coreNameRaw = coreObj.name || raw.Core || "qingke-rv32";
+    const coreLabel = coreNameRaw.toLowerCase().includes("cm")
+      ? "Arm Cortex-M3"
+      : `QingKe RISC-V (${coreNameRaw})`;
+
+    // Collect peripherals from chip + include_peripherals
+    const rawPeripherals = [];
+    if (Array.isArray(coreObj.peripherals)) {
+      rawPeripherals.push(...coreObj.peripherals);
+    }
+    if (Array.isArray(coreObj.include_peripherals)) {
+      for (const rel of coreObj.include_peripherals) {
+        const incPath = path.resolve(path.dirname(absPath), rel);
+        const incData = loadYaml(incPath);
+        if (Array.isArray(incData)) {
+          rawPeripherals.push(...incData);
+        }
+      }
+    }
+
+    const usb20hStr = String(raw.USB_20H || "");
+    const hasBuiltinUsbHsPhy =
+      usb20hStr.includes("内置PHY") ||
+      usb20hStr.toUpperCase().includes("H/D") ||
+      (chip.keywords || []).includes("USBHS");
+    const ethRawStr = String(raw.Ethernet || "");
+    const hasBuiltin10mEth = ethRawStr.includes("10M");
+
+    // Aggregate pin -> functions and instance -> remap groups
+    const pinFuncMap = new Map(); // gpio -> AlternateFunction[]
+    const instSignals = new Map();
+
+    for (const per of rawPeripherals) {
+      if (!per || !per.name) continue;
+      const ptype = mapCh32PeripheralType(per.name, per.registers?.kind);
+      if (!ptype) continue;
+
+      const pinEntries = Array.isArray(per.pins) ? per.pins : [];
+      if (!instSignals.has(per.name)) {
+        instSignals.set(per.name, {
+          ptype,
+          signals: new Set(),
+          builtinPhy: ptype === "USB_HS" && hasBuiltinUsbHsPhy,
+          builtinEthPhy: ptype === "ETH" && hasBuiltin10mEth,
+          remapByCode: new Map(), // remap_id -> { sig: pin }
+        });
+      }
+      const entry = instSignals.get(per.name);
+
+      for (const pe of pinEntries) {
+        if (!pe || !pe.pin || !pe.signal) continue;
+        const pinName = String(pe.pin).toUpperCase();
+        const sigName = String(pe.signal).toUpperCase();
+        if (ptype === "PWM" && !/^CH\d+N?$/.test(sigName)) continue;
+
+        entry.signals.add(sigName);
+        const remapId = pe.remap !== undefined && pe.remap !== null ? `RM_${pe.remap}` : null;
+        if (remapId) {
+          if (!entry.remapByCode.has(remapId)) entry.remapByCode.set(remapId, {});
+          entry.remapByCode.get(remapId)[sigName] = pinName;
+        }
+
+        if (!pinFuncMap.has(pinName)) pinFuncMap.set(pinName, []);
+        const flist = pinFuncMap.get(pinName);
+        const dup = flist.some(
+          (f) => f.peripheral_instance === per.name && f.signal === sigName && f.remap_group === remapId
+        );
+        if (!dup) {
+          flist.push({
+            signal: sigName,
+            peripheral_instance: per.name,
+            peripheral_type: ptype,
+            category: "peripheral",
+            remap_group: remapId,
+          });
+        }
+      }
+    }
+
+    // Finalize remapGroups on instSignals
+    for (const [instName, entry] of instSignals.entries()) {
+      if (entry.remapByCode.size > 1) {
+        entry.remapGroups = [...entry.remapByCode.entries()].map(([rid, pinsObj]) => ({
+          group_id: `${instName}_${rid}`,
+          label: `${instName} 重映射 ${rid}`,
+          pins: pinsObj,
+        }));
+      }
+    }
+
+    let peripherals = buildPeripheralSpecsFromMap(instSignals);
+
+    // If a chip (like CH582/CH57x) has no detailed peripheral pin YAML yet, synthesize spec stubs from _raw
+    const hasDetailedPins = pinFuncMap.size > 0;
+    if (!hasDetailedPins) {
+      peripherals = synthesizeCh32PeripheralsFromRaw(raw);
+    }
+
+    // Packages list (some chips like CH582 define multiple packages)
+    const packages =
+      Array.isArray(chip.packages) && chip.packages.length > 0
+        ? chip.packages
+        : [{ name: chip.name, package: String(raw.Package || "QFN48").split("/")[0] }];
+
+    for (const pkgObj of packages) {
+      const partName = (pkgObj && pkgObj.name) || chip.name;
+      if (HAND_CURATED_SKIP_CH32.has(partName.toUpperCase())) continue;
+
+      const pkgName = (pkgObj && pkgObj.package) || String(raw.Package || "LQFP48").split("/")[0];
+      const pkgType = classifyPackageType(pkgName);
+      const pinCount = parsePinCountFromPackage(pkgName, Math.max(pinFuncMap.size + 4, 20));
+
+      // Build ordered GPIO pin list (sorted by Port A..E then pin 0..15)
+      let gpioNames = [...pinFuncMap.keys()].sort((a, b) => {
+        const ma = a.match(/^P([A-Z])(\d+)$/);
+        const mb = b.match(/^P([A-Z])(\d+)$/);
+        if (ma && mb) {
+          if (ma[1] !== mb[1]) return ma[1].localeCompare(mb[1]);
+          return parseInt(ma[2], 10) - parseInt(mb[2], 10);
+        }
+        return a.localeCompare(b);
+      });
+
+      // Prune high-pin-count ports (PE*, PD3-15, etc.) when package pin_count is smaller than GPIO list
+      const maxExpectedGpio = parseInt(raw.GPIO, 10) || Math.max(6, pinCount - 4);
+      if (gpioNames.length > maxExpectedGpio + 4 && pinCount <= 68) {
+        gpioNames = gpioNames.filter((g) => {
+          const m = g.match(/^P([A-Z])(\d+)$/);
+          if (!m) return true;
+          const port = m[1];
+          const num = parseInt(m[2], 10);
+          if (pinCount <= 48 && (port === "E" || (port === "D" && num > 1) || (port === "C" && num < 13))) {
+            return false;
+          }
+          if (pinCount <= 68 && (port === "E" || (port === "D" && num > 2))) {
+            return false;
+          }
+          return true;
+        });
+      }
+
+      // Fallback synthetic GPIO list if YAML has no pin map yet
+      if (gpioNames.length === 0) {
+        const targetGpio = Math.min(parseInt(raw.GPIO, 10) || Math.max(8, pinCount - 6), 48);
+        for (let i = 0; i < targetGpio; i++) {
+          const port = String.fromCharCode(65 + Math.floor(i / 16));
+          gpioNames.push(`P${port}${i % 16}`);
+        }
+      }
+
+      const gpioSet = new Set(gpioNames);
+      const totalLayoutPins = Math.max(gpioNames.length + 2, Math.min(pinCount, gpioNames.length + 4));
+      const pins = [];
+
+      // Add VDD / VSS placeholders + GPIOs
+      const layoutEntries = [
+        { name: "VDD", kind: "power" },
+        { name: "VSS", kind: "ground" },
+        ...gpioNames.map((g) => ({ name: g, kind: "gpio" })),
+      ];
+
+      layoutEntries.forEach((le, idx) => {
+        const posNum = idx + 1;
+        const { side, order } =
+          pkgType === "BGA"
+            ? { side: "left", order: posNum }
+            : computeQuadOrDualSideOrder(posNum, Math.max(layoutEntries.length, totalLayoutPins), pkgType);
+
+        const funcs = [];
+        if (le.kind === "gpio") {
+          funcs.push({
+            signal: "GPIO",
+            peripheral_instance: "GPIO",
+            peripheral_type: "GPIO",
+            category: "gpio",
+          });
+          for (const f of pinFuncMap.get(le.name) || []) {
+            funcs.push(f);
+          }
+        }
+
+        pins.push({
+          id: le.name,
+          physical_pin: pkgType === "BGA" ? `A${posNum}` : `~${posNum}`,
+          gpio_name: le.name,
+          side,
+          order,
+          kind: le.kind,
+          is_strapping: le.name === "PA13" || le.name === "PA14",
+          strapping_note:
+            le.name === "PA13" || le.name === "PA14" ? "SWD/SDI 调试接口，复用时注意保留烧录通道" : null,
+          unrouted: false,
+          internal_use: null,
+          functions: funcs,
+        });
+      });
+
+      const clockSpec = buildCh32ClockSpec(partName, maxFreq, gpioSet);
+      const devPeripherals = [...peripherals];
+      // Add DEBUG & OSC instances on CH32 pins when available
+      if (gpioSet.has("PA13") && gpioSet.has("PA14")) {
+        const p13 = pins.find((p) => p.id === "PA13");
+        const p14 = pins.find((p) => p.id === "PA14");
+        if (p13) p13.functions.push({ signal: "SWDIO", peripheral_instance: "DEBUG", peripheral_type: "DEBUG", category: "debug" });
+        if (p14) p14.functions.push({ signal: "SWCLK", peripheral_instance: "DEBUG", peripheral_type: "DEBUG", category: "debug" });
+        devPeripherals.push({
+          instance: "DEBUG",
+          peripheral_type: "DEBUG",
+          capabilities: ["swd", "debug"],
+          signals: [
+            { name: "SWDIO", required: true },
+            { name: "SWCLK", required: true },
+          ],
+          remap_groups: [],
+          requires_hse: false,
+          required_clock_mhz: null,
+          clock_tolerance_pct: null,
+          note: "SWD/SDI 调试接口",
+        });
+      }
+      if (clockSpec && clockSpec.hse_pins.length >= 2) {
+        const hp0 = pins.find((p) => p.id === clockSpec.hse_pins[0]);
+        const hp1 = pins.find((p) => p.id === clockSpec.hse_pins[1]);
+        if (hp0) hp0.functions.push({ signal: "OSC_IN", peripheral_instance: "OSC", peripheral_type: "OSC", category: "crystal" });
+        if (hp1) hp1.functions.push({ signal: "OSC_OUT", peripheral_instance: "OSC", peripheral_type: "OSC", category: "crystal" });
+        devPeripherals.push({
+          instance: "OSC",
+          peripheral_type: "OSC",
+          capabilities: ["hse", "crystal"],
+          signals: [
+            { name: "OSC_IN", required: true },
+            { name: "OSC_OUT", required: true },
+          ],
+          remap_groups: [],
+          requires_hse: false,
+          required_clock_mhz: null,
+          clock_tolerance_pct: null,
+          note: "外部高速主晶振",
+        });
+      }
+      const restrictions = [
+        "引脚物理脚号为按端口推导布局（ch32-data 上游暂未提供封装逐脚序号，画布以 ~N 标注，绘制原理图前请核对数据手册封装图）。",
+      ];
+      if (!hasDetailedPins) {
+        restrictions.push("外设引脚复用表尚在 ch32-data 社区完善中，当前支持硬件选型筛选与基础规划。");
+      }
+
+      devices.push({
+        id: partName,
+        part_number: partName,
+        vendor: "WCH (沁恒)",
+        series: inferCh32Series(partName),
+        core: coreLabel,
+        max_freq_mhz: maxFreq,
+        category: "mcu_soc",
+        package_name: pkgName,
+        package_type: pkgType === "BGA" ? "QFN" : pkgType,
+        pin_count: pinCount,
+        flash_kb: flashKb,
+        ram_kb: ramKb,
+        voltage_min: vMin,
+        voltage_max: vMax,
+        internal_mcu: null,
+        variants: [],
+        coverage: {
+          package: "partial",
+          pins: hasDetailedPins ? "full" : "partial",
+          conflict_rules: hasDetailedPins ? "full" : "partial",
+          clock_tree: "full",
+        },
+        data_source: "ch32-rs/ch32-data",
+        summary: `${chip.subfamily || chip.family || "WCH RISC-V MCU"} · ${maxFreq}MHz · ${flashKb}KB Flash / ${ramKb}KB RAM · ${pkgName}`,
+        restrictions,
+        peripherals: devPeripherals,
+        pins,
+        clock_spec: clockSpec,
+      });
+    }
+  }
+
+  return devices;
+}
+
+function synthesizeCh32PeripheralsFromRaw(raw) {
+  const specs = [];
+  const addStub = (prefix, count, ptype, caps, sigs) => {
+    for (let i = 1; i <= count; i++) {
+      specs.push({
+        instance: `${prefix}${count > 1 ? i : ""}`,
+        peripheral_type: ptype,
+        capabilities: caps,
+        signals: sigs.map((s) => ({ name: s, required: true })),
+        remap_groups: [],
+        requires_hse: ptype.startsWith("USB"),
+        required_clock_mhz: ptype.startsWith("USB") ? 48.0 : null,
+        clock_tolerance_pct: ptype.startsWith("USB") ? 0.25 : null,
+        note: "来自 ch32-data 规格表",
+      });
+    }
+  };
+
+  if (raw["UART/SPI/IIC"]) {
+    const [u, s, i] = String(raw["UART/SPI/IIC"]).split("/").map((x) => parseInt(x, 10) || 0);
+    addStub("UART", u, "UART", ["uart", "async"], ["TX", "RX"]);
+    addStub("SPI", s, "SPI", ["spi", "master"], ["SCK", "MISO", "MOSI"]);
+    addStub("I2C", i, "I2C", ["i2c", "master"], ["SCL", "SDA"]);
+  } else {
+    addStub("USART", parseInt(raw.UART, 10) || 0, "UART", ["uart", "async"], ["TX", "RX"]);
+    addStub("SPI", parseInt(String(raw.SPI || "").split("/")[0], 10) || 0, "SPI", ["spi", "master"], ["SCK", "MISO", "MOSI"]);
+    addStub("I2C", parseInt(raw.IIC, 10) || 0, "I2C", ["i2c", "master"], ["SCL", "SDA"]);
+  }
+  const usbStr = String(raw.USB || raw.USB_20 || "");
+  if (usbStr && usbStr !== "-") {
+    addStub("USBFS", 1, "USB_FS", ["usb_fs", "device"], ["DM", "DP"]);
+  }
+  const usbHsStr = String(raw.USB_20H || "");
+  if (usbHsStr && usbHsStr !== "-") {
+    addStub("USBHS", 1, "USB_HS", ["usb_hs", "builtin_phy", "device", "host"], ["DM", "DP"]);
+  }
+  if (parseInt(raw.PWM, 10) > 0) {
+    addStub("PWM", 1, "PWM", ["pwm"], ["CH1", "CH2", "CH3", "CH4"]);
+  }
+  return specs;
+}
+
+// ============================================================================
+// 4. Pack index + sharded binary archive
+// ============================================================================
+
+function writeOutputs(allDevices, meta) {
+  fs.mkdirSync(OUT_DIR, { recursive: true });
+
+  // Deduplicate by id (first wins)
+  const uniqueMap = new Map();
+  for (const d of allDevices) {
+    if (!uniqueMap.has(d.id)) {
+      uniqueMap.set(d.id, d);
+    }
+  }
+  const uniqueDevices = [...uniqueMap.values()];
+
+  // Group into shards by (category === 'dev_board' ? 'ST_BOARDS' : series)
+  const shardGroups = new Map(); // shardName -> { devices: [], tplMap: { byKey: Map, list: [] } }
+  const summaries = [];
+
+  for (const dev of uniqueDevices) {
+    const shardName =
+      dev.category === "dev_board"
+        ? "ST_BOARDS"
+        : dev.vendor.startsWith("WCH")
+          ? "WCH_CH32"
+          : dev.series;
+    if (!shardGroups.has(shardName)) {
+      shardGroups.set(shardName, {
+        devices: [],
+        tplMap: { byKey: new Map(), list: [] },
+      });
+    }
+    const group = shardGroups.get(shardName);
+    group.devices.push(stripDefaultsForCompact(dev, group.tplMap));
+    summaries.push(makeSummary(dev, shardName));
+  }
+
+  // Sort summaries nicely
+  summaries.sort((a, b) => a.part_number.localeCompare(b.part_number));
+
+  // Compress each shard
+  const shardBuffers = [];
+  const shardTable = {};
+  let offset = 0;
+
+  for (const [shardName, group] of [...shardGroups.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    const payload = {
+      templates: group.tplMap.list,
+      devices: group.devices,
+    };
+    const jsonBytes = Buffer.from(JSON.stringify(payload), "utf8");
+    const gzBytes = zlib.gzipSync(jsonBytes, { level: 9 });
+    shardTable[shardName] = [offset, gzBytes.length];
+    shardBuffers.push(gzBytes);
+    offset += gzBytes.length;
+  }
+
+  const headerObj = {
+    meta,
+    shards: shardTable,
+  };
+  const headerBuf = Buffer.from(JSON.stringify(headerObj), "utf8");
+  const lenBuf = Buffer.alloc(4);
+  lenBuf.writeUInt32LE(headerBuf.length, 0);
+
+  const archiveBuf = Buffer.concat([lenBuf, headerBuf, ...shardBuffers]);
+  const archivePath = path.join(OUT_DIR, "catalog_shards.bin");
+  fs.writeFileSync(archivePath, archiveBuf);
+
+  const indexPayload = {
+    meta,
+    devices: summaries,
+  };
+  const indexGz = zlib.gzipSync(Buffer.from(JSON.stringify(indexPayload), "utf8"), { level: 9 });
+  const indexPath = path.join(OUT_DIR, "catalog_index.json.gz");
+  fs.writeFileSync(indexPath, indexGz);
+
+  return {
+    total: uniqueDevices.length,
+    shardCount: shardGroups.size,
+    indexKb: (indexGz.length / 1024).toFixed(1),
+    archiveKb: (archiveBuf.length / 1024).toFixed(1),
+    archiveMb: (archiveBuf.length / (1024 * 1024)).toFixed(2),
+  };
+}
+
+function main() {
+  const t0 = Date.now();
+  ensureUpstreamRepos();
+
+  console.log("[build] Parsing STM32_open_pin_data MCUs...");
+  const { devices: stm32Mcus, byRefName } = parseAllStm32Mcus();
+  console.log(`[build]   -> ${stm32Mcus.length} STM32 MCU variants parsed`);
+
+  console.log("[build] Parsing STM32_open_pin_data official boards...");
+  const stm32Boards = parseStm32Boards(byRefName);
+  console.log(`[build]   -> ${stm32Boards.length} ST official dev boards parsed`);
+
+  console.log("[build] Parsing ch32-data WCH chips...");
+  const ch32Devices = parseAllCh32Chips();
+  console.log(`[build]   -> ${ch32Devices.length} WCH CH32/CH5xx/CH6xx chips parsed`);
+
+  const meta = {
+    catalog_version: "2026.12.2",
+    generated_at: new Date().toISOString(),
+    stm32_open_pin_data_rev: getGitRev(STM32_DIR),
+    ch32_data_rev: getGitRev(CH32_DIR),
+    stm32_mcu_count: stm32Mcus.length,
+    stm32_board_count: stm32Boards.length,
+    ch32_mcu_count: ch32Devices.length,
+  };
+
+  const stats = writeOutputs([...stm32Mcus, ...stm32Boards, ...ch32Devices], meta);
+  const elapsed = ((Date.now() - t0) / 1000).toFixed(2);
+  console.log(`[done] Built ${stats.total} devices across ${stats.shardCount} shards in ${elapsed}s`);
+  console.log(`[done]   catalog_index.json.gz : ${stats.indexKb} KB`);
+  console.log(`[done]   catalog_shards.bin    : ${stats.archiveKb} KB (${stats.archiveMb} MB)`);
+}
+
+main();

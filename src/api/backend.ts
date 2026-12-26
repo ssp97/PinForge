@@ -4,6 +4,7 @@ import type {
   AppSettings,
   AssignmentPrefs,
   AutoAssignCandidate,
+  CatalogIndexResponse,
   ClockEvaluation,
   ClockSolveResult,
   DeviceDefinition,
@@ -26,6 +27,22 @@ export function isTauriRuntime(): boolean {
 
 export const backend = {
   getCatalog: () => invoke<DeviceDefinition[]>("get_catalog"),
+
+  getCatalogIndex: () => invoke<CatalogIndexResponse>("get_catalog_index"),
+
+  getDevicesBatch: (ids: string[]) =>
+    invoke<DeviceDefinition[]>("get_devices_batch", { ids }),
+
+  evaluateSingleDevice: (
+    deviceId: string,
+    variantId: string | null,
+    requirements: Requirement[]
+  ) =>
+    invoke<DeviceEvaluation>("evaluate_single_device", {
+      deviceId,
+      variantId,
+      requirements,
+    }),
 
   getResolvedDevice: (deviceId: string, variantId: string | null) =>
     invoke<DeviceDefinition>("get_resolved_device", {

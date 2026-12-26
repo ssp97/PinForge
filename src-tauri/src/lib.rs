@@ -1,21 +1,43 @@
 pub mod catalog;
 pub mod clock;
+pub mod database;
 pub mod models;
 pub mod solver;
 pub mod storage;
 
-use catalog::{built_in_catalog, resolve_device_with_variant};
+use catalog::{hand_curated_catalog, resolve_device_with_variant};
 use clock::{default_clock_for_device, evaluate_clock, solve_clock};
+use database::{get_catalog_index as db_catalog_index, get_devices_batch as db_devices_batch};
 use models::*;
 use solver::{
-    auto_assign_pins, compute_resource_overview, evaluate_device, preview_device_migration,
-    suggest_relaxations, validate_project,
+    auto_assign_pins, compute_resource_overview, evaluate_catalog_fast, evaluate_device,
+    preview_device_migration, suggest_relaxations, validate_project,
 };
 use storage::*;
 
 #[tauri::command]
 fn get_catalog() -> Vec<DeviceDefinition> {
-    built_in_catalog()
+    hand_curated_catalog()
+}
+
+#[tauri::command]
+fn get_catalog_index() -> CatalogIndexResponse {
+    db_catalog_index()
+}
+
+#[tauri::command]
+fn get_devices_batch(ids: Vec<String>) -> Vec<DeviceDefinition> {
+    db_devices_batch(&ids)
+}
+
+#[tauri::command]
+fn evaluate_single_device(
+    device_id: String,
+    variant_id: Option<String>,
+    requirements: Vec<Requirement>,
+) -> Result<DeviceEvaluation, String> {
+    evaluate_device(&device_id, variant_id.as_deref(), &requirements)
+        .ok_or_else(|| format!("未找到器件: {}", device_id))
 }
 
 #[tauri::command]
@@ -72,16 +94,7 @@ fn evaluate_catalog(
     requirements: Vec<Requirement>,
     variant_selections: std::collections::HashMap<String, String>,
 ) -> Vec<DeviceEvaluation> {
-    built_in_catalog()
-        .iter()
-        .filter_map(|dev| {
-            let vid = variant_selections
-                .get(&dev.id)
-                .map(|s| s.as_str())
-                .or_else(|| dev.variants.first().map(|v| v.id.as_str()));
-            evaluate_device(&dev.id, vid, &requirements)
-        })
-        .collect()
+    evaluate_catalog_fast(&requirements, &variant_selections)
 }
 
 #[tauri::command]
@@ -263,6 +276,9 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             get_catalog,
+            get_catalog_index,
+            get_devices_batch,
+            evaluate_single_device,
             get_resolved_device,
             get_templates,
             save_template,
@@ -556,5 +572,56 @@ mod tests {
         assert_eq!(orig_raw_before, orig_raw_after, "Original .pforge file must remain untouched!");
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_full_embedded_database_coverage() {
+        let idx = db_catalog_index();
+        assert!(
+            idx.devices.len() > 3000,
+            "Expected >3000 embedded devices, got {}",
+            idx.devices.len()
+        );
+        assert!(idx.meta.stm32_mcu_count > 2500);
+        assert!(idx.meta.stm32_board_count > 100);
+        assert!(idx.meta.ch32_mcu_count > 100);
+
+        // Verify STM32 full 100-pin LQFP loaded from shard via canonical ID
+        let f407 = resolve_device_with_variant("stm32f407vgt6", None).unwrap();
+        assert_eq!(f407.pins.len(), 100);
+        assert!(f407.clock_spec.is_some());
+        assert!(f407.peripherals.iter().any(|p| p.instance == "USART1"));
+
+        // Verify BGA / WLCSP package chip from shard
+        let c0_bga = resolve_device_with_variant("STM32C011D6Yx", None).unwrap();
+        assert_eq!(c0_bga.package_type, "BGA");
+        assert!(c0_bga.pins.iter().any(|p| p.physical_pin == "A2"));
+
+        // Verify DUAL package chip from CH32 shard
+        let ch003 = resolve_device_with_variant("CH32V003F4P6", None).unwrap();
+        assert_eq!(ch003.package_type, "DUAL");
+        assert!(ch003.clock_spec.is_some());
+
+        // Verify ST official dev board entry
+        assert!(idx
+            .devices
+            .iter()
+            .any(|d| d.category == DeviceCategory::DevBoard && d.vendor == "STMicroelectronics"));
+    }
+
+    #[test]
+    fn test_fast_catalog_evaluation_scales_over_3000_devices() {
+        let tpl = catalog::built_in_templates()
+            .into_iter()
+            .find(|t| t.id == "tpl-nanokvm")
+            .unwrap();
+        let evals = evaluate_catalog_fast(&tpl.requirements, &HashMap::new());
+        assert!(evals.len() > 3000);
+
+        let rt = evals.iter().find(|e| e.device_id == "mimxrt1062-dvl6a").unwrap();
+        assert_eq!(rt.status, MatchStatus::FullMatch);
+
+        let f407 = evals.iter().find(|e| e.device_id == "stm32f407vgt6").unwrap();
+        assert_eq!(f407.status, MatchStatus::Unsatisfiable);
     }
 }

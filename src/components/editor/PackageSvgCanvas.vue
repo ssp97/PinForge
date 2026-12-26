@@ -138,6 +138,175 @@
       <g
         :transform="`translate(${550 + store.canvasPanX}, ${420 + store.canvasPanY}) scale(${store.canvasZoom}) rotate(${store.canvasRotation})`"
       >
+        <!-- ==================== BGA / WLCSP Ball-Grid Mode ==================== -->
+        <template v-if="isBgaPackage">
+          <!-- Title above BGA substrate -->
+          <text
+            x="0"
+            :y="-bgaLayout.boardH / 2 - 34"
+            text-anchor="middle"
+            fill="#0f172a"
+            font-size="16"
+            font-weight="700"
+            font-family="monospace"
+          >
+            {{ fullPartLabel }}
+          </text>
+          <text
+            x="0"
+            :y="-bgaLayout.boardH / 2 - 16"
+            text-anchor="middle"
+            fill="#64748b"
+            font-size="11.5"
+            font-family="sans-serif"
+          >
+            {{ device.vendor }} · {{ device.package_name }} · {{ device.core }} @ {{ device.max_freq_mhz }}MHz ({{ bgaLayout.rows.length }}×{{ bgaLayout.cols.length }} Ball Grid)
+          </text>
+
+          <!-- Substrate Outer Frame -->
+          <rect
+            :x="-bgaLayout.boardW / 2"
+            :y="-bgaLayout.boardH / 2"
+            :width="bgaLayout.boardW"
+            :height="bgaLayout.boardH"
+            rx="12"
+            fill="#1e293b"
+            stroke="#0f172a"
+            stroke-width="2.5"
+          />
+          <!-- A1 Corner Chamfer / Dot -->
+          <polygon
+            :points="`${-bgaLayout.boardW / 2 + 8},${-bgaLayout.boardH / 2 + 8} ${-bgaLayout.boardW / 2 + 26},${-bgaLayout.boardH / 2 + 8} ${-bgaLayout.boardW / 2 + 8},${-bgaLayout.boardH / 2 + 26}`"
+            fill="#38bdf8"
+          />
+
+          <!-- Column Headers (1, 2, 3...) -->
+          <text
+            v-for="col in bgaLayout.cols"
+            :key="'col-' + col.label"
+            :x="col.x"
+            :y="-bgaLayout.boardH / 2 + 18"
+            text-anchor="middle"
+            dominant-baseline="central"
+            fill="#94a3b8"
+            font-size="10.5"
+            font-weight="700"
+            font-family="monospace"
+          >
+            {{ col.label }}
+          </text>
+
+          <!-- Row Headers (A, B, C...) -->
+          <text
+            v-for="row in bgaLayout.rows"
+            :key="'row-' + row.label"
+            :x="-bgaLayout.boardW / 2 + 18"
+            :y="row.y"
+            text-anchor="middle"
+            dominant-baseline="central"
+            fill="#94a3b8"
+            font-size="10.5"
+            font-weight="700"
+            font-family="monospace"
+          >
+            {{ row.label }}
+          </text>
+
+          <!-- Individual BGA Balls -->
+          <g
+            v-for="ball in bgaLayout.balls"
+            :key="ball.pin.id"
+            class="pin-group"
+            @click.stop="emit('pin-click', ball.pin.id)"
+            @dragover.prevent="onPinDragOver($event, ball.pin.id)"
+            @drop.prevent="onPinDrop($event, ball.pin.id)"
+          >
+            <title>{{ ball.pin.physical_pin }} · {{ formatPinLabel(ball.pin) }}</title>
+            <!-- Candidate halo -->
+            <circle
+              v-if="candidateState(ball.pin.id)"
+              :cx="ball.cx"
+              :cy="ball.cy"
+              :r="bgaLayout.radius + 4"
+              fill="none"
+              :stroke="candidateHaloColor(ball.pin.id)"
+              stroke-width="2.5"
+              stroke-dasharray="4 2"
+            />
+            <!-- Selected halo -->
+            <circle
+              v-if="store.selectedPinId === ball.pin.id"
+              :cx="ball.cx"
+              :cy="ball.cy"
+              :r="bgaLayout.radius + 4.5"
+              fill="none"
+              stroke="#38bdf8"
+              stroke-width="2.8"
+            />
+            <!-- Ball Body -->
+            <circle
+              :cx="ball.cx"
+              :cy="ball.cy"
+              :r="bgaLayout.radius"
+              :fill="pinFill(ball.pin)"
+              :stroke="pinStroke(ball.pin)"
+              stroke-width="1.3"
+            />
+            <!-- Ball coordinate (top line) -->
+            <text
+              v-if="showPhys"
+              :x="ball.cx"
+              :y="ball.cy - 6"
+              text-anchor="middle"
+              dominant-baseline="central"
+              :fill="pinTextOnFill(ball.pin)"
+              font-size="8"
+              font-weight="700"
+              font-family="monospace"
+              opacity="0.88"
+            >
+              {{ ball.pin.physical_pin }}
+            </text>
+            <!-- GPIO or assigned signal (bottom line) -->
+            <text
+              :x="ball.cx"
+              :y="showPhys ? ball.cy + 6 : ball.cy"
+              text-anchor="middle"
+              dominant-baseline="central"
+              :fill="pinTextOnFill(ball.pin)"
+              font-size="8.5"
+              font-weight="700"
+              font-family="monospace"
+            >
+              {{ formatBgaBallText(ball.pin) }}
+            </text>
+            <!-- Lock badge -->
+            <g v-if="effectiveAssignments[ball.pin.id]?.locked">
+              <circle
+                :cx="ball.cx + bgaLayout.radius - 2"
+                :cy="ball.cy - bgaLayout.radius + 2"
+                r="5.5"
+                fill="#0f172a"
+                stroke="#fbbf24"
+                stroke-width="1.2"
+              />
+              <text
+                :x="ball.cx + bgaLayout.radius - 2"
+                :y="ball.cy - bgaLayout.radius + 2.5"
+                text-anchor="middle"
+                dominant-baseline="central"
+                fill="#fbbf24"
+                font-size="7"
+                font-weight="700"
+              >
+                L
+              </text>
+            </g>
+          </g>
+        </template>
+
+        <!-- ==================== Perimeter Package Mode (LQFP / QFN / DUAL / Module) ==================== -->
+        <template v-else>
         <!-- Package Body -->
         <g>
           <!-- Antenna keepout zone for castellated RF module -->
@@ -173,6 +342,14 @@
             fill="#1e293b"
             stroke="#0f172a"
             stroke-width="2.5"
+          />
+          <!-- Top center notch for DUAL (DIP / TSSOP / SOIC / SOP) packages -->
+          <path
+            v-if="device.package_type === 'DUAL'"
+            :d="`M -18 ${-bodyH / 2} A 18 18 0 0 0 18 ${-bodyH / 2}`"
+            fill="#0f172a"
+            stroke="#475569"
+            stroke-width="1.5"
           />
           <!-- Pin 1 indicator dot -->
           <circle :cx="-bodyW / 2 + 22" :cy="-bodyH / 2 + 22" r="6" fill="#38bdf8" />
@@ -360,6 +537,7 @@
             </text>
           </g>
         </g>
+        </template>
       </g>
 
       <!-- Bottom-left Color Legend (embedded in SVG so SVG/PNG export includes it!) -->
@@ -375,7 +553,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { Maximize2, RotateCw, ZoomIn, ZoomOut } from "lucide-vue-next";
 import { useAppStore } from "@/stores/app";
 import type { DeviceDefinition, PinAssignment, PinDefinition } from "@/types/pinforge";
@@ -447,14 +625,112 @@ const unroutedPins = computed(() =>
   props.device.pins.filter((p) => p.side === "unrouted")
 );
 
+const isBgaPackage = computed(() => props.device.package_type === "BGA");
+
+interface BgaBall {
+  pin: PinDefinition;
+  row: string;
+  col: number;
+  cx: number;
+  cy: number;
+}
+
+const bgaLayout = computed(() => {
+  if (!isBgaPackage.value) {
+    return {
+      rows: [] as { label: string; y: number }[],
+      cols: [] as { label: string; x: number }[],
+      balls: [] as BgaBall[],
+      boardW: 320,
+      boardH: 320,
+      radius: 17,
+    };
+  }
+  const parsed: { pin: PinDefinition; row: string; col: number }[] = [];
+  const rowSet = new Set<string>();
+  const colSet = new Set<number>();
+
+  props.device.pins.forEach((pin, idx) => {
+    const m = pin.physical_pin.trim().toUpperCase().match(/^([A-Z]+)(\d+)$/);
+    if (m) {
+      const r = m[1];
+      const c = parseInt(m[2], 10);
+      rowSet.add(r);
+      colSet.add(c);
+      parsed.push({ pin, row: r, col: c });
+    } else {
+      // Fallback grid position if non-standard ball name
+      const r = String.fromCharCode(65 + Math.floor(idx / 8));
+      const c = (idx % 8) + 1;
+      rowSet.add(r);
+      colSet.add(c);
+      parsed.push({ pin, row: r, col: c });
+    }
+  });
+
+  const sortedRows = [...rowSet].sort((a, b) =>
+    a.length !== b.length ? a.length - b.length : a.localeCompare(b)
+  );
+  const sortedCols = [...colSet].sort((a, b) => a - b);
+
+  const cellPitch = 44;
+  const radius = 17;
+  const headerPad = 36;
+  const gridW = sortedCols.length * cellPitch;
+  const gridH = sortedRows.length * cellPitch;
+  const boardW = gridW + headerPad + 18;
+  const boardH = gridH + headerPad + 18;
+
+  const startX = -boardW / 2 + headerPad + cellPitch / 2;
+  const startY = -boardH / 2 + headerPad + cellPitch / 2;
+
+  const rowMap = new Map<string, number>();
+  const rows = sortedRows.map((label, i) => {
+    const y = startY + i * cellPitch;
+    rowMap.set(label, y);
+    return { label, y };
+  });
+  const colMap = new Map<number, number>();
+  const cols = sortedCols.map((num, i) => {
+    const x = startX + i * cellPitch;
+    colMap.set(num, x);
+    return { label: String(num), x };
+  });
+
+  const balls: BgaBall[] = parsed.map((item) => ({
+    pin: item.pin,
+    row: item.row,
+    col: item.col,
+    cx: colMap.get(item.col) ?? 0,
+    cy: rowMap.get(item.row) ?? 0,
+  }));
+
+  return { rows, cols, balls, boardW, boardH, radius };
+});
+
+function formatBgaBallText(pin: PinDefinition): string {
+  const a = effectiveAssignments.value[pin.id];
+  if (a && a.signal && showFunc.value) {
+    if (showNet.value && a.net_name) return a.net_name.slice(0, 6);
+    if (a.peripheral_instance && a.peripheral_instance !== "GPIO") {
+      return `${a.peripheral_instance.replace(/^USART/, "U").replace(/^USB_OTG_/, "U")}`.slice(0, 6);
+    }
+    return "GPIO";
+  }
+  return pin.gpio_name.slice(0, 5);
+}
+
 const pitch = 24;
 const bodyW = computed(() => {
+  if (props.device.package_type === "DUAL") {
+    return 196;
+  }
   const horizCount = Math.max(bottomPins.value.length, topPins.value.length, 10);
   return Math.max(280, horizCount * pitch + 48);
 });
 const bodyH = computed(() => {
-  const vertCount = Math.max(leftPins.value.length, rightPins.value.length, 10);
-  return Math.max(280, vertCount * pitch + 56);
+  const vertCount = Math.max(leftPins.value.length, rightPins.value.length, 6);
+  return Math.max(props.device.package_type === "DUAL" ? 210 : 280, vertCount * pitch + 56);
 });
 
 interface PlacedPin {
@@ -636,15 +912,36 @@ function onWheel(e: WheelEvent) {
 }
 
 function zoomBy(delta: number) {
-  store.canvasZoom = Math.min(2.4, Math.max(0.45, +(store.canvasZoom + delta).toFixed(2)));
+  store.canvasZoom = Math.min(2.6, Math.max(0.28, +(store.canvasZoom + delta).toFixed(2)));
+}
+
+function computeFitZoom(): number {
+  const totalW = isBgaPackage.value ? bgaLayout.value.boardW + 90 : bodyW.value + 340;
+  const totalH = isBgaPackage.value ? bgaLayout.value.boardH + 110 : bodyH.value + 320;
+  const sx = 1040 / Math.max(totalW, 1);
+  const sy = 760 / Math.max(totalH, 1);
+  return Math.min(1.0, Math.max(0.32, +Math.min(sx, sy).toFixed(2)));
 }
 
 function resetView() {
-  store.canvasZoom = 1;
+  store.canvasZoom = computeFitZoom();
   store.canvasPanX = 0;
   store.canvasPanY = 0;
   store.canvasRotation = 0;
 }
+
+let lastFittedDeviceId = "";
+
+watch(
+  () => props.device.id,
+  (newId) => {
+    if (newId && newId !== lastFittedDeviceId) {
+      lastFittedDeviceId = newId;
+      resetView();
+    }
+  },
+  { immediate: true }
+);
 
 function rotate90() {
   store.canvasRotation = (store.canvasRotation + 90) % 360;

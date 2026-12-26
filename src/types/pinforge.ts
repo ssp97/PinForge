@@ -107,6 +107,62 @@ export interface ClockSpec {
   usb_tolerance_pct: number;
 }
 
+export interface PeriphCounts {
+  usb_hs: number;
+  usb_hs_builtin_phy: boolean;
+  usb_fs: number;
+  eth_rmii: number;
+  sdio: number;
+  uart: number;
+  i2c: number;
+  spi: number;
+  pwm: number;
+  can: number;
+  adc: number;
+  dac: number;
+}
+
+export interface DeviceSummary {
+  id: string;
+  part_number: string;
+  vendor: string;
+  series: string;
+  core: string;
+  max_freq_mhz: number;
+  category: DeviceCategory;
+  package_name: string;
+  package_type: string;
+  pin_count: number;
+  gpio_count: number;
+  flash_kb: number;
+  ram_kb: number;
+  voltage_min: number;
+  voltage_max: number;
+  internal_mcu: string | null;
+  variants: DeviceVariant[];
+  coverage: DeviceCoverage;
+  data_source: string;
+  summary: string;
+  periph_counts: PeriphCounts;
+  shard: string | null;
+}
+
+export interface CatalogMeta {
+  catalog_version: string;
+  generated_at: string;
+  stm32_open_pin_data_rev: string;
+  ch32_data_rev: string;
+  stm32_mcu_count: number;
+  stm32_board_count: number;
+  ch32_mcu_count: number;
+  total_count: number;
+}
+
+export interface CatalogIndexResponse {
+  meta: CatalogMeta;
+  devices: DeviceSummary[];
+}
+
 export interface DeviceDefinition {
   id: string;
   part_number: string;

@@ -7,19 +7,48 @@
           <span>返回首页</span>
         </button>
         <h2>器件库管理</h2>
-        <span class="badge badge-info mono">内置库版本 2026.12.1</span>
+        <span class="badge badge-info mono">
+          内置库版本 {{ store.catalogMeta?.catalog_version || "2026.12.2" }}
+        </span>
+        <span class="meta-pill">
+          共 <strong>{{ store.catalog.length }}</strong> 颗器件
+        </span>
       </div>
       <div class="header-right">
+        <select v-model="vendorFilter" class="filter-sel">
+          <option value="">全部厂商</option>
+          <option v-for="v in vendors" :key="v" :value="v">{{ v }}</option>
+        </select>
+        <select v-model="catFilter" class="filter-sel">
+          <option value="">全部分类</option>
+          <option value="mcu_soc">MCU / SoC</option>
+          <option value="module_core">模组 / 核心板</option>
+          <option value="dev_board">开发板</option>
+        </select>
         <input
           v-model="query"
           type="text"
-          placeholder="搜索型号 / 厂商 / 系列..."
+          placeholder="搜索型号 / 厂商 / 系列 / 封装..."
           style="width: 240px"
         />
       </div>
     </header>
 
     <div class="sub-body">
+      <div v-if="store.catalogMeta" class="source-bar">
+        <span>
+          <strong>STM32_open_pin_data</strong>
+          <code class="mono">{{ store.catalogMeta.stm32_open_pin_data_rev }}</code>
+          ({{ store.catalogMeta.stm32_mcu_count }} MCU + {{ store.catalogMeta.stm32_board_count }} 开发板)
+        </span>
+        <span>
+          <strong>ch32-data</strong>
+          <code class="mono">{{ store.catalogMeta.ch32_data_rev }}</code>
+          ({{ store.catalogMeta.ch32_mcu_count }} WCH 芯片)
+        </span>
+        <span class="muted">离线更新命令：<code class="mono">npm run db:update</code></span>
+      </div>
+
       <div class="table-wrap">
         <table class="data-table">
           <thead>
@@ -38,10 +67,10 @@
           </thead>
           <tbody>
             <tr
-              v-for="dev in filtered"
+              v-for="dev in paged"
               :key="dev.id"
               :class="{ selected: selected?.id === dev.id }"
-              @click="selected = dev"
+              @click="pickDevice(dev)"
             >
               <td class="mono fw-600">{{ dev.part_number }}</td>
               <td>{{ catLabel(dev.category) }}</td>
@@ -56,6 +85,11 @@
             </tr>
           </tbody>
         </table>
+
+        <div v-if="filtered.length > paged.length" class="pager-bar">
+          <span>已展示 {{ paged.length }} / {{ filtered.length }} 条</span>
+          <button class="btn-sm" @click="visibleLimit += 200">加载更多 (+200)</button>
+        </div>
       </div>
 
       <div v-if="selected" class="detail-strip">
@@ -64,8 +98,9 @@
           <span>{{ selected.summary }}</span>
         </div>
         <div class="detail-meta">
-          <span>可用引脚/焊盘定义：{{ selected.pins.length }}</span>
-          <span>外设实例：{{ selected.peripherals.length }}</span>
+          <span>可用 GPIO：{{ selected.gpio_count }}</span>
+          <span v-if="selectedDetail">物理引脚/焊盘定义：{{ selectedDetail.pins.length }}</span>
+          <span v-if="selectedDetail">外设实例：{{ selectedDetail.peripherals.length }}</span>
           <span v-if="selected.internal_mcu">内部 MCU：{{ selected.internal_mcu }}</span>
           <span v-if="selected.variants.length">可选规格：{{ selected.variants.map((v) => v.id).join(" / ") }}</span>
         </div>
@@ -75,26 +110,55 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { ArrowLeft } from "lucide-vue-next";
 import { useAppStore } from "@/stores/app";
-import type { DeviceCategory, DeviceDefinition } from "@/types/pinforge";
+import type { DeviceCategory, DeviceDefinition, DeviceSummary } from "@/types/pinforge";
 import { COVERAGE_LABEL } from "@/utils/labels";
 
 const store = useAppStore();
 const query = ref("");
-const selected = ref<DeviceDefinition | null>(store.catalog[0] || null);
+const vendorFilter = ref("");
+const catFilter = ref("");
+const visibleLimit = ref(100);
+const selected = ref<DeviceSummary | null>(store.catalog[0] || null);
+const selectedDetail = ref<DeviceDefinition | null>(null);
 
-const filtered = computed(() => {
+const vendors = computed(() =>
+  [...new Set(store.catalog.map((d) => d.vendor))].sort()
+);
+
+const filtered = computed<DeviceSummary[]>(() => {
   const q = query.value.trim().toLowerCase();
-  if (!q) return store.catalog;
-  return store.catalog.filter(
-    (d) =>
+  return store.catalog.filter((d) => {
+    if (vendorFilter.value && d.vendor !== vendorFilter.value) return false;
+    if (catFilter.value && d.category !== catFilter.value) return false;
+    if (!q) return true;
+    return (
       d.part_number.toLowerCase().includes(q) ||
       d.vendor.toLowerCase().includes(q) ||
-      d.series.toLowerCase().includes(q)
-  );
+      d.series.toLowerCase().includes(q) ||
+      d.package_name.toLowerCase().includes(q)
+    );
+  });
 });
+
+const paged = computed(() => filtered.value.slice(0, visibleLimit.value));
+
+watch([query, vendorFilter, catFilter], () => {
+  visibleLimit.value = 100;
+});
+
+async function pickDevice(dev: DeviceSummary) {
+  selected.value = dev;
+  selectedDetail.value = await store.ensureDeviceDetail(dev.id, null);
+}
+
+if (selected.value) {
+  store.ensureDeviceDetail(selected.value.id, null).then((d) => {
+    selectedDetail.value = d;
+  });
+}
 
 function catLabel(c: DeviceCategory): string {
   if (c === "mcu_soc") return "MCU / SoC";
@@ -118,12 +182,14 @@ function catLabel(c: DeviceCategory): string {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
 }
 
-.header-left {
+.header-left,
+.header-right {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
 }
 
 .header-left h2 {
@@ -131,13 +197,48 @@ function catLabel(c: DeviceCategory): string {
   font-size: 16px;
 }
 
+.meta-pill {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.filter-sel {
+  height: 30px;
+  font-size: 12.5px;
+}
+
 .sub-body {
   flex: 1;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  padding: 18px 20px;
-  gap: 14px;
+  padding: 14px 20px;
+  gap: 12px;
+}
+
+.source-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 18px;
+  padding: 8px 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.source-bar code {
+  margin: 0 4px;
+  padding: 1px 5px;
+  background: var(--bg-subtle);
+  border-radius: 3px;
+  color: var(--text-primary);
+}
+
+.source-bar .muted {
+  margin-left: auto;
 }
 
 .table-wrap {
@@ -159,23 +260,27 @@ function catLabel(c: DeviceCategory): string {
   top: 0;
   background: var(--bg-subtle);
   text-align: left;
-  padding: 10px 12px;
+  padding: 9px 10px;
   border-bottom: 1px solid var(--border);
   color: var(--text-secondary);
   font-weight: 600;
 }
 
 .data-table td {
-  padding: 9px 12px;
+  padding: 8px 10px;
   border-bottom: 1px solid var(--border);
 }
 
-.data-table tr:hover td {
+.data-table tbody tr {
+  cursor: pointer;
+}
+
+.data-table tbody tr:hover {
   background: var(--bg-subtle);
 }
 
-.data-table tr.selected td {
-  background: var(--accent-soft);
+.data-table tbody tr.selected {
+  background: #eff6ff;
 }
 
 .fw-600 {
@@ -183,28 +288,43 @@ function catLabel(c: DeviceCategory): string {
 }
 
 .muted-cell {
-  color: var(--text-muted);
-  max-width: 240px;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+}
+
+.pager-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+  border-top: 1px solid var(--border);
 }
 
 .detail-strip {
+  padding: 12px 16px;
   background: var(--bg-surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .detail-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 12px;
-  margin-bottom: 8px;
+  font-size: 13px;
 }
 
 .detail-meta {
   display: flex;
+  flex-wrap: wrap;
   gap: 18px;
   font-size: 12px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
 }
 </style>

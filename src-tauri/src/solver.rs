@@ -1,5 +1,6 @@
-use crate::catalog::{built_in_catalog, resolve_device_with_variant};
+use crate::catalog::resolve_device_with_variant;
 use crate::clock::{default_clock_for_device, evaluate_clock};
+use crate::database::all_summaries;
 use crate::models::*;
 use std::collections::{HashMap, HashSet};
 
@@ -534,23 +535,266 @@ pub fn evaluate_device(
     })
 }
 
+/// Fast O(1) prefilter against DeviceSummary before decompressing full pin shards.
+/// Returns Err(reasons) if mandatory peripheral counts definitely cannot be satisfied.
+fn prefilter_summary(summary: &DeviceSummary, requirements: &[Requirement]) -> Result<(), Vec<String>> {
+    let mut need_usb_hs = 0u32;
+    let mut need_usb_fs = 0u32;
+    let mut need_eth = 0u32;
+    let mut need_sdio = 0u32;
+    let mut need_uart = 0u32;
+    let mut need_i2c = 0u32;
+    let mut need_spi = 0u32;
+    let mut need_pwm = 0u32;
+    let mut need_can = 0u32;
+    let mut need_gpio = 0u32;
+
+    for r in requirements {
+        if r.priority != Priority::Must {
+            continue;
+        }
+        let c = r.count.max(1);
+        match r.peripheral_type.as_str() {
+            "USB_HS" => need_usb_hs += c,
+            "USB_FS" => need_usb_fs += c,
+            "ETH" => need_eth += c,
+            "SDIO" => need_sdio += c,
+            "UART" => need_uart += c,
+            "I2C" => need_i2c += c,
+            "SPI" => need_spi += c,
+            "PWM" => need_pwm += 1,
+            "CAN" => need_can += c,
+            "GPIO" => need_gpio += c,
+            _ => {}
+        }
+    }
+
+    let pc = &summary.periph_counts;
+    let mut fails = Vec::new();
+    if need_usb_hs > pc.usb_hs {
+        fails.push(format!("需要 {} 路 USB HS，器件仅具备 {} 路", need_usb_hs, pc.usb_hs));
+    }
+    if need_usb_fs > pc.usb_fs && (need_usb_fs + need_usb_hs) > (pc.usb_fs + pc.usb_hs) {
+        fails.push(format!("需要 {} 路 USB FS，器件仅具备 {} 路", need_usb_fs, pc.usb_fs));
+    }
+    if need_eth > pc.eth_rmii {
+        fails.push(format!("需要 {} 路以太网 (RMII)，器件无此硬件外设", need_eth));
+    }
+    if need_sdio > pc.sdio {
+        fails.push(format!("需要 {} 路 SDIO/SDMMC，器件仅具备 {} 路", need_sdio, pc.sdio));
+    }
+    if need_uart > pc.uart {
+        fails.push(format!("需要 {} 路 UART，器件仅具备 {} 路", need_uart, pc.uart));
+    }
+    if need_i2c > pc.i2c {
+        fails.push(format!("需要 {} 路 I2C，器件仅具备 {} 路", need_i2c, pc.i2c));
+    }
+    if need_spi > pc.spi {
+        fails.push(format!("需要 {} 路 SPI，器件仅具备 {} 路", need_spi, pc.spi));
+    }
+    if need_pwm > 0 && pc.pwm == 0 {
+        fails.push("需要 PWM 定时器输出，器件无可用通道".into());
+    }
+    if need_can > pc.can {
+        fails.push(format!("需要 {} 路 CAN，器件仅具备 {} 路", need_can, pc.can));
+    }
+    if need_gpio > summary.gpio_count {
+        fails.push(format!("需要 {} 路 GPIO，器件可用 GPIO 仅 {} 路", need_gpio, summary.gpio_count));
+    }
+
+    if fails.is_empty() {
+        Ok(())
+    } else {
+        Err(fails)
+    }
+}
+
+fn quick_summary_eval(
+    summary: &DeviceSummary,
+    variant_id: Option<&str>,
+    requirements: &[Requirement],
+    fail_reasons: Option<Vec<String>>,
+) -> DeviceEvaluation {
+    let total_gpio = summary.gpio_count as i32;
+    if let Some(fails) = fail_reasons {
+        return DeviceEvaluation {
+            device_id: summary.id.clone(),
+            variant_id: variant_id.map(|s| s.to_string()),
+            status: MatchStatus::Unsatisfiable,
+            score: 10,
+            estimated_remaining_gpio: total_gpio,
+            total_available_gpio: total_gpio,
+            summary: fails.first().cloned().unwrap_or_else(|| "不满足必须外设需求".into()),
+            item_results: vec![],
+            limitations: fails,
+            unverified_items: vec![],
+            preview_assignments: vec![],
+        };
+    }
+
+    if requirements.is_empty() {
+        let mut unverified_items = Vec::new();
+        if summary.coverage.clock_tree != CoverageLevel::Full {
+            unverified_items.push("时钟树数据尚未完整覆盖".into());
+        }
+        return DeviceEvaluation {
+            device_id: summary.id.clone(),
+            variant_id: variant_id.map(|s| s.to_string()),
+            status: if !unverified_items.is_empty() {
+                MatchStatus::Unverified
+            } else {
+                MatchStatus::FullMatch
+            },
+            score: 100,
+            estimated_remaining_gpio: total_gpio,
+            total_available_gpio: total_gpio,
+            summary: "未设置外设需求，按器件型号直接选型。".into(),
+            item_results: vec![],
+            limitations: vec![],
+            unverified_items,
+            preview_assignments: vec![],
+        };
+    }
+
+    // Fast hardware-level match estimate when >200 devices pass prefilter
+    let mut est_pins = 0i32;
+    let mut has_ulpi_lim = false;
+    for r in requirements {
+        let c = r.count.max(1) as i32;
+        est_pins += match r.peripheral_type.as_str() {
+            "USB_HS" => {
+                if r.params.iter().any(|p| p == "builtin_phy") && !summary.periph_counts.usb_hs_builtin_phy {
+                    has_ulpi_lim = true;
+                    12 * c
+                } else {
+                    2 * c
+                }
+            }
+            "ETH" => 9 * c,
+            "SDIO" => 6 * c,
+            "SPI" => 4 * c,
+            "UART" | "I2C" | "USB_FS" | "CAN" | "DEBUG" | "OSC" => 2 * c,
+            _ => c,
+        };
+    }
+    let rem = (total_gpio - est_pins).max(0);
+    let mut unverified = Vec::new();
+    if summary.coverage.clock_tree != CoverageLevel::Full {
+        unverified.push("时钟树数据尚未完整覆盖".into());
+    }
+    let (status, score, msg) = if has_ulpi_lim {
+        (
+            MatchStatus::WithLimitations,
+            85,
+            "满足外设数量要求（USB HS 需外接 ULPI PHY），选中器件可查看详细引脚预分配".into(),
+        )
+    } else if !unverified.is_empty() {
+        (
+            MatchStatus::Unverified,
+            90,
+            "满足硬件外设规格（选中器件可查看精确引脚校验）".into(),
+        )
+    } else {
+        (
+            MatchStatus::FullMatch,
+            96,
+            format!("满足硬件规格与外设数量，预计剩余 ~{} 路 GPIO（选中后查看引脚级详情）", rem),
+        )
+    };
+    DeviceEvaluation {
+        device_id: summary.id.clone(),
+        variant_id: variant_id.map(|s| s.to_string()),
+        status,
+        score,
+        estimated_remaining_gpio: rem,
+        total_available_gpio: total_gpio,
+        summary: msg,
+        item_results: vec![],
+        limitations: if has_ulpi_lim {
+            vec!["USB HS 未内置高速 PHY，需外接 ULPI PHY".into()]
+        } else {
+            vec![]
+        },
+        unverified_items: unverified,
+        preview_assignments: vec![],
+    }
+}
+
+/// Evaluate the entire embedded catalog (3,000+ devices) in milliseconds using summary prefiltering
+/// and targeted pin-level solving for feasible candidates.
+pub fn evaluate_catalog_fast(
+    requirements: &[Requirement],
+    variant_selections: &HashMap<String, String>,
+) -> Vec<DeviceEvaluation> {
+    let summaries = all_summaries();
+    if requirements.is_empty() {
+        return summaries
+            .iter()
+            .map(|s| {
+                let vid = variant_selections
+                    .get(&s.id)
+                    .map(|v| v.as_str())
+                    .or_else(|| s.variants.first().map(|v| v.id.as_str()));
+                quick_summary_eval(s, vid, requirements, None)
+            })
+            .collect();
+    }
+
+    let mut passed_indices: Vec<usize> = Vec::new();
+    let mut results: Vec<Option<DeviceEvaluation>> = vec![None; summaries.len()];
+
+    for (idx, s) in summaries.iter().enumerate() {
+        let vid = variant_selections
+            .get(&s.id)
+            .map(|v| v.as_str())
+            .or_else(|| s.variants.first().map(|v| v.id.as_str()));
+        match prefilter_summary(s, requirements) {
+            Ok(()) => passed_indices.push(idx),
+            Err(reasons) => {
+                results[idx] = Some(quick_summary_eval(s, vid, requirements, Some(reasons)));
+            }
+        }
+    }
+
+    // Run full pin-level solver on up to 160 feasible candidates (always including hand-curated & non-devboard first)
+    let full_solve_limit = 160usize;
+    let mut solved_count = 0usize;
+    for &idx in &passed_indices {
+        let s = &summaries[idx];
+        let vid = variant_selections
+            .get(&s.id)
+            .map(|v| v.as_str())
+            .or_else(|| s.variants.first().map(|v| v.id.as_str()));
+        let is_priority = s.shard.is_none() || solved_count < full_solve_limit;
+        if is_priority {
+            solved_count += 1;
+            if let Some(ev) = evaluate_device(&s.id, vid, requirements) {
+                results[idx] = Some(ev);
+                continue;
+            }
+        }
+        results[idx] = Some(quick_summary_eval(s, vid, requirements, None));
+    }
+
+    results.into_iter().flatten().collect()
+}
+
 /// Suggest relaxed requirements when few/no devices fully match (Section 3: "显示接近要求的器件")
 pub fn suggest_relaxations(requirements: &[Requirement]) -> Vec<RelaxationOption> {
-    let catalog = built_in_catalog();
+    let summaries = all_summaries();
+    let empty_vars = HashMap::new();
     let mut options: Vec<RelaxationOption> = Vec::new();
 
     // Baseline count of feasible devices (FullMatch | MeetsRequired | WithLimitations)
     let count_feasible = |reqs: &[Requirement]| -> Vec<String> {
+        let evals = evaluate_catalog_fast(reqs, &empty_vars);
         let mut names = Vec::new();
-        for dev in &catalog {
-            let vid = dev.variants.first().map(|v| v.id.as_str());
-            if let Some(ev) = evaluate_device(&dev.id, vid, reqs) {
-                if matches!(
-                    ev.status,
-                    MatchStatus::FullMatch | MatchStatus::MeetsRequired | MatchStatus::WithLimitations
-                ) {
-                    names.push(dev.part_number.clone());
-                }
+        for (ev, s) in evals.into_iter().zip(summaries.iter()) {
+            if matches!(
+                ev.status,
+                MatchStatus::FullMatch | MatchStatus::MeetsRequired | MatchStatus::WithLimitations
+            ) {
+                names.push(s.part_number.clone());
             }
         }
         names

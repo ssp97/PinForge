@@ -1,5 +1,6 @@
 node_modules
 dist
 src-tauri/target
+.cache
 *.local
 .DS_Store

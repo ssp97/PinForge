@@ -21,3 +21,4 @@ chrono = { version = "0.4", features = ["serde"] }
 dirs = "5"
 thiserror = "2"
 uuid = { version = "1", features = ["v4"] }
+flate2 = "1"

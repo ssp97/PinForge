@@ -1879,13 +1879,13 @@ fn build_devboard_esp32s3() -> DeviceDefinition {
     dev
 }
 
-pub fn built_in_catalog() -> Vec<DeviceDefinition> {
+/// Hand-curated non-STM32 MCUs, modules, and finely verified WCH chips.
+/// STM32 full catalog (including STM32F407VGT6, STM32H743VIT6, STM32F103C8T6) and
+/// remaining WCH CH32/CH5xx/CH6xx chips are loaded from embedded sharded database.
+pub fn hand_curated_catalog() -> Vec<DeviceDefinition> {
     vec![
         build_mimxrt1062(),
         build_ch32v307(),
-        build_stm32h743(),
-        build_stm32f407(),
-        build_stm32f103(),
         build_ch32x035(),
         build_esp32_s3_wroom1(),
         build_esp32_c3_mini1(),
@@ -1896,8 +1896,14 @@ pub fn built_in_catalog() -> Vec<DeviceDefinition> {
     ]
 }
 
+#[allow(dead_code)]
+pub fn built_in_catalog() -> Vec<DeviceDefinition> {
+    let _ = (build_stm32h743, build_stm32f407, build_stm32f103);
+    hand_curated_catalog()
+}
+
 pub fn find_device(device_id: &str) -> Option<DeviceDefinition> {
-    built_in_catalog().into_iter().find(|d| d.id == device_id)
+    crate::database::get_device_by_id(device_id)
 }
 
 /// Apply variant-specific internal pin reservations to a device copy

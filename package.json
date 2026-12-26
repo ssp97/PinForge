@@ -7,7 +7,9 @@
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "db:build": "node scripts/update-catalog.mjs",
+    "db:update": "node scripts/update-catalog.mjs --pull"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.2.0",

@@ -2,11 +2,13 @@ import { defineStore } from "pinia";
 import { backend } from "@/api/backend";
 import type {
   AppSettings,
+  CatalogMeta,
   ClockConfig,
   ClockEvaluation,
   DeviceCategory,
   DeviceDefinition,
   DeviceEvaluation,
+  DeviceSummary,
   OpenProjectResponse,
   PinAssignment,
   ProjectFile,
@@ -85,7 +87,9 @@ export const useAppStore = defineStore("app", {
     selectorMode: "create" as SelectorMode,
 
     // Global data
-    catalog: [] as DeviceDefinition[],
+    catalog: [] as DeviceSummary[],
+    catalogMeta: null as CatalogMeta | null,
+    deviceDetailCache: {} as Record<string, DeviceDefinition>,
     templates: [] as RequirementTemplate[],
     recentProjects: [] as RecentProjectEntry[],
     settings: {
@@ -204,13 +208,14 @@ export const useAppStore = defineStore("app", {
 
     async bootstrap() {
       try {
-        const [catalog, templates, recent, settings] = await Promise.all([
-          backend.getCatalog(),
+        const [catalogIdx, templates, recent, settings] = await Promise.all([
+          backend.getCatalogIndex(),
           backend.getTemplates(),
           backend.getRecentProjects(),
           backend.getSettings(),
         ]);
-        this.catalog = catalog;
+        this.catalog = catalogIdx.devices;
+        this.catalogMeta = catalogIdx.meta;
         this.templates = templates;
         this.recentProjects = recent;
         this.settings = settings;
@@ -219,6 +224,23 @@ export const useAppStore = defineStore("app", {
         }
       } catch (err) {
         this.notify(`初始化失败: ${String(err)}`, "error");
+      }
+    },
+
+    async ensureDeviceDetail(
+      deviceId: string,
+      variantId: string | null = null
+    ): Promise<DeviceDefinition | null> {
+      const key = variantId ? `${deviceId}::${variantId}` : deviceId;
+      if (this.deviceDetailCache[key]) {
+        return this.deviceDetailCache[key];
+      }
+      try {
+        const dev = await backend.getResolvedDevice(deviceId, variantId);
+        this.deviceDetailCache[key] = dev;
+        return dev;
+      } catch {
+        return null;
       }
     },
 

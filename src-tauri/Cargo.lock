@@ -2177,6 +2177,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "dirs 5.0.1",
+ "flate2",
  "serde",
  "serde_json",
  "tauri",
