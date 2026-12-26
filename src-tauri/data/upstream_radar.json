@@ -1,15 +1,19 @@
 {
-  "generated_at": "2026-12-26T18:00:10.063Z",
-  "catalog_total": 4857,
+  "generated_at": "2026-12-26T18:23:14.684Z",
+  "catalog_total": 6574,
   "by_vendor": {
-    "Microchip": 369,
+    "Microchip": 586,
+    "Nuvoton (新唐)": 521,
     "STMicroelectronics": 3113,
+    "Bouffalo Lab (博流)": 13,
+    "TI": 568,
     "WCH (沁恒)": 143,
-    "Infineon (英飞凌)": 547,
+    "Infineon (英飞凌)": 548,
     "Espressif": 76,
+    "GigaDevice (兆易创新)": 162,
     "HPMicro (先楫)": 44,
+    "NXP": 451,
     "Puya (普冉)": 96,
-    "TI": 216,
     "Nordic": 12,
     "Renesas (瑞萨)": 196,
     "Raspberry Pi": 9,
@@ -80,6 +84,26 @@
       "vendor": "KiCad Official Symbols",
       "url": "https://gitlab.com/kicad/libraries/kicad-symbols.git",
       "local_rev": "376356e"
+    },
+    "nuvoton_pinconfigure": {
+      "vendor": "Nuvoton (新唐)",
+      "url": "https://github.com/OpenNuvoton/NuTool-PinConfigure.git",
+      "local_rev": "a540709"
+    },
+    "hal_gigadevice": {
+      "vendor": "GigaDevice (兆易创新)",
+      "url": "https://github.com/zephyrproject-rtos/hal_gigadevice.git",
+      "local_rev": "0d5f4f0"
+    },
+    "hal_bouffalolab": {
+      "vendor": "Bouffalo Lab (博流)",
+      "url": "https://github.com/zephyrproject-rtos/hal_bouffalolab.git",
+      "local_rev": "53329d0"
+    },
+    "hal_nxp": {
+      "vendor": "NXP (MCX/i.MX RT/LPC/Kinetis)",
+      "url": "https://github.com/zephyrproject-rtos/hal_nxp.git",
+      "local_rev": "988839a"
     }
   },
   "cmsis_dfp_count": 627,

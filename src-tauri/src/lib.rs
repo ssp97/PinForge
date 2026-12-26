@@ -848,20 +848,24 @@ mod tests {
     #[test]
     fn test_multi_vendor_expanded_catalog_integrity() {
         let idx = db_catalog_index();
-        assert!(idx.devices.len() >= 4800, "Expected >=4800 total devices, got {}", idx.devices.len());
-        assert!(idx.meta.sources.len() >= 12, "Expected >=12 upstream sources in meta");
+        assert!(idx.devices.len() >= 6500, "Expected >=6500 total devices, got {}", idx.devices.len());
+        assert!(idx.meta.sources.len() >= 16, "Expected >=16 upstream sources in meta");
         assert!(idx.meta.cmsis_radar_packs >= 500, "Expected >=500 CMSIS DFP radar entries");
 
         let new_vendors = [
-            ("TI", 200usize),
+            ("TI", 500usize),
             ("Raspberry Pi", 9),
             ("Nordic", 10),
-            ("Microchip", 300),
+            ("Microchip", 500),
             ("SiFli (思澈)", 30),
             ("HPMicro (先楫)", 40),
             ("Puya (普冉)", 90),
             ("Renesas (瑞萨)", 180),
             ("Infineon (英飞凌)", 500),
+            ("Nuvoton (新唐)", 500),
+            ("NXP", 400),
+            ("GigaDevice (兆易创新)", 150),
+            ("Bouffalo Lab (博流)", 10),
         ];
 
         for (vendor, min_count) in new_vendors {
@@ -961,5 +965,32 @@ mod tests {
         assert!(idx.devices.iter().any(|d| d.vendor == "Renesas (瑞萨)" && d.series == "RA0"));
         assert!(idx.devices.iter().any(|d| d.vendor == "Infineon (英飞凌)" && d.series.starts_with("PSoC6")));
         assert!(idx.devices.iter().any(|d| d.vendor == "Infineon (英飞凌)" && d.series.starts_with("XMC")));
+
+        // Spot checks for Wave 2 newly added vendors & modules
+        let cyble = resolve_device_with_variant("cyble-416045-02", None).unwrap();
+        assert_eq!(cyble.category, DeviceCategory::ModuleCore);
+        assert_eq!(cyble.pins.len(), 43);
+
+        let msp430 = resolve_device_with_variant("msp430g2553in20", None).unwrap();
+        assert_eq!(msp430.vendor, "TI");
+        assert_eq!(msp430.package_name, "DIP20");
+        assert_eq!(msp430.pins.len(), 20);
+
+        assert!(idx.devices.iter().any(|d| d.vendor == "Nuvoton (新唐)" && d.part_number.starts_with("M487")));
+        assert!(idx.devices.iter().any(|d| d.vendor == "Nuvoton (新唐)" && d.part_number.starts_with("M55")));
+
+        let gd407 = resolve_device_with_variant("gd32f407vg", None).unwrap();
+        assert_eq!(gd407.vendor, "GigaDevice (兆易创新)");
+        assert!(gd407.peripherals.iter().any(|p| p.peripheral_type == "ETH"));
+
+        let bl618 = resolve_device_with_variant("bl618", None).unwrap();
+        assert_eq!(bl618.vendor, "Bouffalo Lab (博流)");
+        assert!(bl618.peripherals.iter().any(|p| p.peripheral_type == "UART"));
+
+        assert!(idx.devices.iter().any(|d| d.vendor == "NXP" && d.series == "MCXN"));
+        assert!(idx.devices.iter().any(|d| d.vendor == "NXP" && d.series == "i.MX RT1170"));
+        assert!(idx.devices.iter().any(|d| d.vendor == "NXP" && d.series == "LPC55XXX"));
+        assert!(idx.devices.iter().any(|d| d.vendor == "NXP" && d.series == "S32K3"));
+        assert!(idx.devices.iter().any(|d| d.vendor == "NXP" && d.part_number == "RW612"));
     }
 }

@@ -43,6 +43,10 @@ export const TRACKED_REPOS = [
   { key: "infineon_device_db", vendor: "Infineon (英飞凌)", url: "https://github.com/Infineon/device-db.git", dir: "infineon-device-db" },
   { key: "modm_devices", vendor: "RP / Nordic / Microchip", url: "https://github.com/modm-io/modm-devices.git", dir: "modm-devices" },
   { key: "kicad_symbols", vendor: "KiCad Official Symbols", url: "https://gitlab.com/kicad/libraries/kicad-symbols.git", dir: "kicad-symbols" },
+  { key: "nuvoton_pinconfigure", vendor: "Nuvoton (新唐)", url: "https://github.com/OpenNuvoton/NuTool-PinConfigure.git", dir: "NuTool-PinConfigure" },
+  { key: "hal_gigadevice", vendor: "GigaDevice (兆易创新)", url: "https://github.com/zephyrproject-rtos/hal_gigadevice.git", dir: "hal_gigadevice" },
+  { key: "hal_bouffalolab", vendor: "Bouffalo Lab (博流)", url: "https://github.com/zephyrproject-rtos/hal_bouffalolab.git", dir: "hal_bouffalolab" },
+  { key: "hal_nxp", vendor: "NXP (MCX/i.MX RT/LPC/Kinetis)", url: "https://github.com/zephyrproject-rtos/hal_nxp.git", dir: "hal_nxp" },
 ];
 
 const RADAR_CMSIS_VENDORS = new Set([

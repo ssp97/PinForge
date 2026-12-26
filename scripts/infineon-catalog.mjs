@@ -473,5 +473,109 @@ export function parseAllInfineonDevices(ifxDir) {
     }
   }
 
+  // Also parse official Infineon wireless modules (`modules/<MOD>/module_1.0/view.xml`)
+  // whose external pins directly map to a known Infineon PSoC die `pins.cydata`
+  const modulesRoot = path.join(ifxDir, "modules");
+  const cybleView = path.join(modulesRoot, "CYBLE-416045-02", "module_1.0", "view.xml");
+  const psoc6BleCydata = path.join(devicesRoot, "MXS40", "PSoC6ABLE2", "hobto_4.0", "pins.cydata");
+  if (fs.existsSync(cybleView) && fs.existsSync(psoc6BleCydata)) {
+    const xml = decodeCydataXml(psoc6BleCydata);
+    const parsedDie = xml ? parseCydataPinsAndPackages(xml) : null;
+    if (parsedDie) {
+      const padsByName = new Map();
+      for (const pad of parsedDie.padsByNum.values()) {
+        padsByName.set(pad.name.toUpperCase(), pad);
+      }
+      const modXml = fs.readFileSync(cybleView, "utf8");
+      const extPins = [];
+      for (const em of modXml.matchAll(/<ExternalPin\s+([^>]+?)\/>/g)) {
+        const a = parseXmlAttrs(em[1]);
+        if (a.position && a.name) extPins.push({ position: a.position, name: a.name });
+      }
+      extPins.sort((a, b) => parseInt(a.position, 10) - parseInt(b.position, 10));
+      const pins = [];
+      const usedIds = new Set();
+      const totalPins = extPins.length;
+      for (let i = 0; i < totalPins; i++) {
+        const ep = extPins[i];
+        const normName = ep.name.replace(/\[(\d+)\]/, ".$1");
+        const diePad = padsByName.get(normName.toUpperCase()) || null;
+        const isGpio = Boolean(diePad && (diePad.type === "GPIO" || /^P\d+\.\d+$/.test(normName)));
+        const kind = isGpio ? "gpio" : classifyPinKind(normName);
+        const { side, order } = computePinSideAndOrder(ep.position, i, totalPins, "QFN");
+        let pinId = isGpio ? normName : `${normName.replace(/[^A-Za-z0-9_.+-]/g, "_")}_${ep.position}`;
+        if (usedIds.has(pinId)) pinId = `${pinId}_${ep.position}`;
+        usedIds.add(pinId);
+        const pinObj = {
+          id: pinId,
+          physical_pin: ep.position,
+          gpio_name: normName,
+          side,
+          order,
+          kind,
+          functions: [],
+        };
+        if (diePad) {
+          for (const fn of diePad.funcs) {
+            addFnUnique(pinObj, {
+              signal: fn.signal,
+              peripheral_instance: fn.instance,
+              peripheral_type: fn.ptype,
+              category: fn.category,
+            });
+          }
+        }
+        if (isGpio && pinObj.functions.some((f) => f.peripheral_type === "DEBUG")) {
+          pinObj.is_strapping = true;
+          pinObj.strapping_note = "SWD / JTAG 调试接口引脚";
+        }
+        pins.push(pinObj);
+      }
+      const { peripherals } = finalizeDevicePeripheralsAndPins(pins);
+      if (peripherals.length > 0) {
+        devices.push({
+          id: "cyble-416045-02",
+          part_number: "CYBLE-416045-02",
+          vendor: "Infineon (英飞凌)",
+          series: "PSoC6",
+          core: "Dual ARM Cortex-M4F + Cortex-M0+ (BLE 5.0 Module)",
+          max_freq_mhz: 150,
+          category: "module_core",
+          package_name: "SMT43",
+          package_type: "QFN",
+          pin_count: totalPins,
+          flash_kb: 1024,
+          ram_kb: 288,
+          voltage_min: 1.7,
+          voltage_max: 3.6,
+          internal_mcu: "CY8C6347BZI-BLD53",
+          variants: [],
+          coverage: {
+            package: "full",
+            pins: "full",
+            conflict_rules: "full",
+            clock_tree: "full",
+          },
+          data_source: "Infineon/device-db (ModusToolbox Module)",
+          summary: "英飞凌 EZ-BLE PSoC 6 官方蓝牙 5.0 模组 (CYBLE-416045-02) · 43-SMT · 1MB Flash / 288KB SRAM",
+          restrictions: ["官方 EZ-BLE 模组内置 32MHz/32.768kHz 晶振与板载天线，引脚直接映射内部 PSoC 63 BLE 芯片。"],
+          peripherals,
+          pins,
+          clock_spec: makeStandardClockSpec({
+            hsiMhz: 8,
+            lsiKhz: 32.768,
+            hseMinMhz: 4,
+            hseMaxMhz: 35,
+            hseDefaultMhz: 32,
+            hsePins: [],
+            lsePins: [],
+            maxFreqMhz: 150,
+            usbRequires48: false,
+          }),
+        });
+      }
+    }
+  }
+
   return devices;
 }

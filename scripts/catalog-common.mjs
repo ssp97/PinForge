@@ -263,7 +263,7 @@ export function extractPackageFromFootprint(fp, fallbackPins = 0) {
   const s = String(fp || "");
   const tail = s.includes(":") ? s.split(":").pop() : s;
   const m = tail.match(
-    /\b(TQFP|LQFP|VQFN|UFQFN|AQFN|WQFN|QFN|DFN|TFBGA|UFBGA|VFBGA|LFBGA|FBGA|BGA|WLCSP|WCSP|LGA|TSSOP|VSSOP|SSOP|SOIC|SOP|PDIP|DIP|SOT|MSOP|WSON|SON)[-_]?(\d{1,3})\b/i
+    /(?:^|[^A-Za-z0-9])(TQFP|LQFP|VQFN|UFQFN|AQFN|WQFN|QFN|DFN|TFBGA|UFBGA|VFBGA|LFBGA|FBGA|BGA|WLCSP|WCSP|LGA|TSSOP|VSSOP|SSOP|SOIC|SOP|PDIP|DIP|SOT|MSOP|WSON|SON)[-_]?(\d{1,3})(?=$|[^0-9])/i
   );
   if (m) {
     return `${m[1].toUpperCase()}${m[2]}`;

@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 pub const SCHEMA_VERSION: &str = "0.1.0";
-pub const CATALOG_VERSION: &str = "2026.12.4";
+pub const CATALOG_VERSION: &str = "2026.12.5";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

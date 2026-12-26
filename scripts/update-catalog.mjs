@@ -34,6 +34,10 @@ import {
 } from "./hpm-sifli-py32-catalog.mjs";
 import { parseAllRenesasRaDevices } from "./renesas-catalog.mjs";
 import { parseAllInfineonDevices } from "./infineon-catalog.mjs";
+import { parseAllNuvotonDevices } from "./nuvoton-catalog.mjs";
+import { parseAllGigaDeviceDevices, parseAllBouffaloDevices } from "./gd32-bouffalo-catalog.mjs";
+import { parseAllNxpDevices } from "./nxp-catalog.mjs";
+import { parseAllMsp430Devices } from "./msp430-catalog.mjs";
 import { collectCmsisRadarSnapshot, buildRadarSnapshot } from "./check-upstreams.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -54,6 +58,10 @@ const RENESAS_EXTRACT_DIR = path.join(CACHE_DIR, "renesas-ra-pinmapping");
 const INFINEON_DIR = path.join(CACHE_DIR, "infineon-device-db");
 const MODM_DIR = path.join(CACHE_DIR, "modm-devices");
 const KICAD_SYMS_DIR = path.join(CACHE_DIR, "kicad-symbols");
+const NUVOTON_DIR = path.join(CACHE_DIR, "NuTool-PinConfigure");
+const GD32_DIR = path.join(CACHE_DIR, "hal_gigadevice");
+const BOUFFALO_DIR = path.join(CACHE_DIR, "hal_bouffalolab");
+const NXP_DIR = path.join(CACHE_DIR, "hal_nxp");
 const OUT_DIR = path.join(ROOT, "src-tauri", "data");
 
 const DO_PULL = process.argv.includes("--pull");
@@ -152,7 +160,32 @@ function ensureUpstreamRepos() {
         "MCU_Microchip_SAME.kicad_symdir",
         "MCU_Microchip_SAML.kicad_symdir",
         "MCU_Microchip_SAMV.kicad_symdir",
+        "MCU_Texas_MSP430.kicad_symdir",
       ],
+    },
+    {
+      name: "NuTool-PinConfigure",
+      dir: NUVOTON_DIR,
+      url: "https://github.com/OpenNuvoton/NuTool-PinConfigure.git",
+      sparse: ["contents", "NUC_NuTool_Configuration.js", "PartNumID.cpp"],
+    },
+    {
+      name: "hal_gigadevice",
+      dir: GD32_DIR,
+      url: "https://github.com/zephyrproject-rtos/hal_gigadevice.git",
+      sparse: ["pinconfigs"],
+    },
+    {
+      name: "hal_bouffalolab",
+      dir: BOUFFALO_DIR,
+      url: "https://github.com/zephyrproject-rtos/hal_bouffalolab.git",
+      sparse: ["pinconfigs"],
+    },
+    {
+      name: "hal_nxp",
+      dir: NXP_DIR,
+      url: "https://github.com/zephyrproject-rtos/hal_nxp.git",
+      sparse: ["dts/nxp"],
     },
   ];
   for (const r of repos) {
@@ -2801,7 +2834,27 @@ function computeShardName(dev) {
   if (dev.vendor === "Espressif") {
     return dev.category === "dev_board" ? "ESP32_BOARDS" : dev.series;
   }
-  if (dev.vendor === "TI") return "TI_MSPM0";
+  if (dev.vendor === "TI") {
+    return (dev.series || "").startsWith("MSP430") || dev.series === "CC430" ? "TI_MSP430" : "TI_MSPM0";
+  }
+  if (dev.vendor.startsWith("Nuvoton")) {
+    const s = (dev.series || "").toUpperCase();
+    if (s.startsWith("M0")) return "NUV_M0";
+    if (s.startsWith("M2")) return "NUV_M23";
+    if (s.startsWith("M3") || s.startsWith("M4") || s.startsWith("M5")) return "NUV_M4_M55";
+    if (s.startsWith("NUC") || s.startsWith("NANO") || s.startsWith("MINI")) return "NUV_NUC";
+    return "NUV_OTHER";
+  }
+  if (dev.vendor.startsWith("GigaDevice")) return "GD32_ALL";
+  if (dev.vendor.startsWith("Bouffalo")) return "BOUFFALO_BL";
+  if (dev.vendor === "NXP") {
+    const s = (dev.series || "").toUpperCase();
+    if (s.startsWith("MCX")) return "NXP_MCX";
+    if (s.startsWith("I.MX")) return "NXP_IMXRT";
+    if (s.startsWith("LPC")) return "NXP_LPC";
+    if (s.startsWith("KINETIS")) return "NXP_KINETIS";
+    return "NXP_OTHER";
+  }
   if (dev.vendor === "Raspberry Pi") return "RP_SERIES";
   if (dev.vendor === "Nordic") return "NORDIC_NRF";
   if (dev.vendor === "Microchip") {
@@ -2959,9 +3012,29 @@ function main() {
   const renesasDevices = parseAllRenesasRaDevices(RENESAS_EXTRACT_DIR);
   console.log(`[build]   -> ${renesasDevices.length} Renesas RA devices parsed`);
 
-  console.log("[build] Parsing Infineon PSoC/XMC/TRAVEO series (Infineon/device-db)...");
+  console.log("[build] Parsing Infineon PSoC/XMC/TRAVEO + wireless modules (Infineon/device-db)...");
   const infineonDevices = parseAllInfineonDevices(INFINEON_DIR);
   console.log(`[build]   -> ${infineonDevices.length} Infineon devices parsed`);
+
+  console.log("[build] Parsing Nuvoton NuMicro full series (OpenNuvoton/NuTool-PinConfigure)...");
+  const nuvotonDevices = parseAllNuvotonDevices(NUVOTON_DIR);
+  console.log(`[build]   -> ${nuvotonDevices.length} Nuvoton devices parsed`);
+
+  console.log("[build] Parsing GigaDevice GD32 series (zephyrproject-rtos/hal_gigadevice)...");
+  const gd32Devices = parseAllGigaDeviceDevices(GD32_DIR);
+  console.log(`[build]   -> ${gd32Devices.length} GigaDevice GD32 devices parsed`);
+
+  console.log("[build] Parsing Bouffalo Lab BL6xx/BL7xx/BL808 series (zephyrproject-rtos/hal_bouffalolab)...");
+  const bouffaloDevices = parseAllBouffaloDevices(BOUFFALO_DIR);
+  console.log(`[build]   -> ${bouffaloDevices.length} Bouffalo Lab devices parsed`);
+
+  console.log("[build] Parsing NXP MCX/i.MX RT/LPC/Kinetis/RW/S32K (zephyrproject-rtos/hal_nxp)...");
+  const nxpDevices = parseAllNxpDevices(NXP_DIR);
+  console.log(`[build]   -> ${nxpDevices.length} NXP devices parsed`);
+
+  console.log("[build] Parsing TI MSP430 series (KiCad MCU_Texas_MSP430)...");
+  const msp430Devices = parseAllMsp430Devices(KICAD_SYMS_DIR);
+  console.log(`[build]   -> ${msp430Devices.length} TI MSP430 devices parsed`);
 
   const renesasIndexJson = fs.existsSync(path.join(RENESAS_REPO_DIR, "index", "ra.json"))
     ? JSON.parse(fs.readFileSync(path.join(RENESAS_REPO_DIR, "index", "ra.json"), "utf8"))
@@ -2971,21 +3044,25 @@ function main() {
 
   const sources = [
     { name: "STM32_open_pin_data", vendor: "ST", rev: getGitRev(STM32_DIR), count: stm32Mcus.length + stm32Boards.length, url: "https://github.com/STMicroelectronics/STM32_open_pin_data" },
-    { name: "ch32-data + schpcb_lib", vendor: "WCH (沁恒)", rev: getGitRev(CH32_DIR), count: ch32Devices.length, url: "https://github.com/ch32-rs/ch32-data" },
-    { name: "Espressif KiCad + esp-hal", vendor: "Espressif", rev: getGitRev(ESP_KICAD_DIR), count: espDevices.length, url: "https://github.com/espressif/kicad-libraries" },
-    { name: "mspm0-data-generated", vendor: "TI", rev: getGitRev(MSPM0_DIR), count: mspm0Devices.length, url: "https://github.com/mspm0-rs/mspm0-data-generated" },
+    { name: "OpenNuvoton/NuTool-PinConfigure", vendor: "Nuvoton (新唐)", rev: getGitRev(NUVOTON_DIR), count: nuvotonDevices.length, url: "https://github.com/OpenNuvoton/NuTool-PinConfigure" },
     { name: "Infineon/device-db", vendor: "Infineon (英飞凌)", rev: getGitRev(INFINEON_DIR), count: infineonDevices.length, url: "https://github.com/Infineon/device-db" },
-    { name: "Renesas FSP Pinmapping", vendor: "Renesas (瑞萨)", rev: renesasVer, count: renesasDevices.length, url: "https://github.com/renesas/fsp" },
+    { name: "TI (mspm0-data + MSP430)", vendor: "TI", rev: getGitRev(MSPM0_DIR), count: mspm0Devices.length + msp430Devices.length, url: "https://github.com/mspm0-rs/mspm0-data-generated" },
+    { name: "zephyrproject-rtos/hal_nxp", vendor: "NXP", rev: getGitRev(NXP_DIR), count: nxpDevices.length, url: "https://github.com/zephyrproject-rtos/hal_nxp" },
     { name: "Microchip (modm + KiCad)", vendor: "Microchip", rev: getGitRev(MODM_DIR), count: microchipDevices.length, url: "https://packs.download.microchip.com/Microchip.pidx" },
+    { name: "Renesas FSP Pinmapping", vendor: "Renesas (瑞萨)", rev: renesasVer, count: renesasDevices.length, url: "https://github.com/renesas/fsp" },
+    { name: "zephyrproject-rtos/hal_gigadevice", vendor: "GigaDevice (兆易创新)", rev: getGitRev(GD32_DIR), count: gd32Devices.length, url: "https://github.com/zephyrproject-rtos/hal_gigadevice" },
+    { name: "ch32-data + schpcb_lib", vendor: "WCH (沁恒)", rev: getGitRev(CH32_DIR), count: ch32Devices.length, url: "https://github.com/ch32-rs/ch32-data" },
     { name: "py32-rs/py32-data", vendor: "Puya (普冉)", rev: getGitRev(PY32_DIR), count: puyaDevices.length, url: "https://github.com/py32-rs/py32-data" },
+    { name: "Espressif KiCad + esp-hal", vendor: "Espressif", rev: getGitRev(ESP_KICAD_DIR), count: espDevices.length, url: "https://github.com/espressif/kicad-libraries" },
     { name: "hpmicro/hpm-data", vendor: "HPMicro (先楫)", rev: getGitRev(HPM_DIR), count: hpmDevices.length, url: "https://github.com/hpmicro/hpm-data" },
     { name: "OpenSiFli/SiliconSchema", vendor: "SiFli (思澈)", rev: getGitRev(SIFLI_DIR), count: sifliDevices.length, url: "https://github.com/OpenSiFli/SiliconSchema" },
+    { name: "zephyrproject-rtos/hal_bouffalolab", vendor: "Bouffalo Lab (博流)", rev: getGitRev(BOUFFALO_DIR), count: bouffaloDevices.length, url: "https://github.com/zephyrproject-rtos/hal_bouffalolab" },
     { name: "Nordic (modm + KiCad)", vendor: "Nordic", rev: getGitRev(KICAD_SYMS_DIR), count: nordicDevices.length, url: "https://github.com/NordicSemiconductor/nrfx" },
     { name: "Raspberry Pi (modm + KiCad)", vendor: "Raspberry Pi", rev: getGitRev(KICAD_SYMS_DIR), count: rpDevices.length, url: "https://www.raspberrypi.com/documentation/microcontrollers/" },
   ];
 
   const meta = {
-    catalog_version: "2026.12.4",
+    catalog_version: "2026.12.5",
     generated_at: new Date().toISOString(),
     stm32_open_pin_data_rev: getGitRev(STM32_DIR),
     ch32_data_rev: getGitRev(CH32_DIR),
@@ -3007,6 +3084,7 @@ function main() {
     ...ch32Devices,
     ...espDevices,
     ...mspm0Devices,
+    ...msp430Devices,
     ...rpDevices,
     ...nordicDevices,
     ...microchipDevices,
@@ -3015,6 +3093,10 @@ function main() {
     ...puyaDevices,
     ...renesasDevices,
     ...infineonDevices,
+    ...nuvotonDevices,
+    ...gd32Devices,
+    ...bouffaloDevices,
+    ...nxpDevices,
   ];
   const stats = writeOutputs(allBuilt, meta);
 
