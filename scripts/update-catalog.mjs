@@ -21,6 +21,20 @@ import zlib from "node:zlib";
 import { execSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { parseAllEspressifDevices } from "./espressif-catalog.mjs";
+import { parseAllMspm0Devices } from "./mspm0-catalog.mjs";
+import {
+  parseAllRaspberryPiDevices,
+  parseAllNordicDevices,
+  parseAllMicrochipDevices,
+} from "./rp-nordic-microchip-catalog.mjs";
+import {
+  parseAllSifliDevices,
+  parseAllHpmDevices,
+  parseAllPuyaDevices,
+} from "./hpm-sifli-py32-catalog.mjs";
+import { parseAllRenesasRaDevices } from "./renesas-catalog.mjs";
+import { parseAllInfineonDevices } from "./infineon-catalog.mjs";
+import { collectCmsisRadarSnapshot, buildRadarSnapshot } from "./check-upstreams.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -31,6 +45,15 @@ const CH32_DIR = path.join(CACHE_DIR, "ch32-data");
 const SCHPCB_DIR = path.join(CACHE_DIR, "schpcb_lib");
 const ESP_KICAD_DIR = path.join(CACHE_DIR, "espressif-kicad-libraries");
 const ESP_HAL_DIR = path.join(CACHE_DIR, "esp-hal");
+const MSPM0_DIR = path.join(CACHE_DIR, "mspm0-data-generated");
+const HPM_DIR = path.join(CACHE_DIR, "hpm-data");
+const SIFLI_DIR = path.join(CACHE_DIR, "SiliconSchema");
+const PY32_DIR = path.join(CACHE_DIR, "py32-data");
+const RENESAS_REPO_DIR = path.join(CACHE_DIR, "pinmapping-renesas");
+const RENESAS_EXTRACT_DIR = path.join(CACHE_DIR, "renesas-ra-pinmapping");
+const INFINEON_DIR = path.join(CACHE_DIR, "infineon-device-db");
+const MODM_DIR = path.join(CACHE_DIR, "modm-devices");
+const KICAD_SYMS_DIR = path.join(CACHE_DIR, "kicad-symbols");
 const OUT_DIR = path.join(ROOT, "src-tauri", "data");
 
 const DO_PULL = process.argv.includes("--pull");
@@ -77,6 +100,59 @@ function ensureUpstreamRepos() {
       dir: ESP_HAL_DIR,
       url: "https://github.com/esp-rs/esp-hal.git",
       sparse: ["esp-metadata"],
+    },
+    {
+      name: "mspm0-data-generated",
+      dir: MSPM0_DIR,
+      url: "https://github.com/mspm0-rs/mspm0-data-generated.git",
+    },
+    {
+      name: "hpm-data",
+      dir: HPM_DIR,
+      url: "https://github.com/hpmicro/hpm-data.git",
+    },
+    {
+      name: "SiliconSchema",
+      dir: SIFLI_DIR,
+      url: "https://github.com/OpenSiFli/SiliconSchema.git",
+    },
+    {
+      name: "py32-data",
+      dir: PY32_DIR,
+      url: "https://github.com/py32-rs/py32-data.git",
+    },
+    {
+      name: "pinmapping-renesas",
+      dir: RENESAS_REPO_DIR,
+      url: "https://github.com/Ac6Embedded/pinmapping-renesas.git",
+    },
+    {
+      name: "infineon-device-db",
+      dir: INFINEON_DIR,
+      url: "https://github.com/Infineon/device-db.git",
+      sparse: ["devices", "modules"],
+    },
+    {
+      name: "modm-devices",
+      dir: MODM_DIR,
+      url: "https://github.com/modm-io/modm-devices.git",
+    },
+    {
+      name: "kicad-symbols",
+      dir: KICAD_SYMS_DIR,
+      url: "https://gitlab.com/kicad/libraries/kicad-symbols.git",
+      sparse: [
+        "MCU_Nordic.kicad_symdir",
+        "MCU_RaspberryPi.kicad_symdir",
+        "MCU_Puya.kicad_symdir",
+        "MCU_Module.kicad_symdir",
+        "MCU_Microchip_ATmega.kicad_symdir",
+        "MCU_Microchip_ATtiny.kicad_symdir",
+        "MCU_Microchip_SAMD.kicad_symdir",
+        "MCU_Microchip_SAME.kicad_symdir",
+        "MCU_Microchip_SAML.kicad_symdir",
+        "MCU_Microchip_SAMV.kicad_symdir",
+      ],
     },
   ];
   for (const r of repos) {
@@ -2721,6 +2797,35 @@ function synthesizeCh32PeripheralsFromRaw(raw) {
 // 4. Pack index + sharded binary archive
 // ============================================================================
 
+function computeShardName(dev) {
+  if (dev.vendor === "Espressif") {
+    return dev.category === "dev_board" ? "ESP32_BOARDS" : dev.series;
+  }
+  if (dev.vendor === "TI") return "TI_MSPM0";
+  if (dev.vendor === "Raspberry Pi") return "RP_SERIES";
+  if (dev.vendor === "Nordic") return "NORDIC_NRF";
+  if (dev.vendor === "Microchip") {
+    if (dev.series === "ATmega" || dev.series === "ATtiny") return `MCHP_${dev.series.toUpperCase()}`;
+    return "MCHP_SAM";
+  }
+  if (dev.vendor.startsWith("SiFli")) return "SIFLI_SF32";
+  if (dev.vendor.startsWith("HPMicro")) return "HPM_RISCV";
+  if (dev.vendor.startsWith("Puya")) return "PUYA_PY32";
+  if (dev.vendor.startsWith("Renesas")) return `RENESAS_${dev.series}`;
+  if (dev.vendor.startsWith("Infineon")) {
+    const s = (dev.series || "").toUpperCase();
+    if (s.startsWith("PSOC4")) return "IFX_PSOC4";
+    if (s.startsWith("PSOC6")) return "IFX_PSOC6";
+    if (s.startsWith("PSE8") || s.startsWith("PSC")) return "IFX_PSOC_NEXT";
+    if (s.startsWith("XMC")) return "IFX_XMC";
+    if (s.startsWith("CYT")) return "IFX_TRAVEO";
+    return "IFX_OTHER";
+  }
+  if (dev.category === "dev_board") return "ST_BOARDS";
+  if (dev.vendor.startsWith("WCH")) return "WCH_CH32";
+  return dev.series;
+}
+
 function writeOutputs(allDevices, meta) {
   fs.mkdirSync(OUT_DIR, { recursive: true });
 
@@ -2733,21 +2838,12 @@ function writeOutputs(allDevices, meta) {
   }
   const uniqueDevices = [...uniqueMap.values()];
 
-  // Group into shards by (category === 'dev_board' ? 'ST_BOARDS' : series)
+  // Group into shards by vendor/series for fast lazy loading
   const shardGroups = new Map(); // shardName -> { devices: [], tplMap: { byKey: Map, list: [] } }
   const summaries = [];
 
   for (const dev of uniqueDevices) {
-    const shardName =
-      dev.vendor === "Espressif"
-        ? dev.category === "dev_board"
-          ? "ESP32_BOARDS"
-          : dev.series
-        : dev.category === "dev_board"
-          ? "ST_BOARDS"
-          : dev.vendor.startsWith("WCH")
-            ? "WCH_CH32"
-            : dev.series;
+    const shardName = computeShardName(dev);
     if (!shardGroups.has(shardName)) {
       shardGroups.set(shardName, {
         devices: [],
@@ -2831,8 +2927,65 @@ function main() {
   const espBoards = espDevices.filter((d) => d.category === "dev_board").length;
   console.log(`[build]   -> ${espDevices.length} Espressif devices parsed (${espSocs} SoCs, ${espMods} modules, ${espBoards} DevKits)`);
 
+  console.log("[build] Parsing TI MSPM0 full series (mspm0-data-generated)...");
+  const mspm0Devices = parseAllMspm0Devices(MSPM0_DIR);
+  console.log(`[build]   -> ${mspm0Devices.length} TI MSPM0 devices parsed`);
+
+  console.log("[build] Parsing Raspberry Pi RP2040/RP2350/RP2354 + Pico/Pico 2...");
+  const rpDevices = parseAllRaspberryPiDevices(MODM_DIR, KICAD_SYMS_DIR);
+  console.log(`[build]   -> ${rpDevices.length} Raspberry Pi devices parsed`);
+
+  console.log("[build] Parsing Nordic nRF51/nRF52/nRF53/nRF91 series...");
+  const nordicDevices = parseAllNordicDevices(MODM_DIR, KICAD_SYMS_DIR);
+  console.log(`[build]   -> ${nordicDevices.length} Nordic devices parsed`);
+
+  console.log("[build] Parsing Microchip AVR + SAM series (modm-devices + KiCad)...");
+  const microchipDevices = parseAllMicrochipDevices(MODM_DIR, KICAD_SYMS_DIR);
+  console.log(`[build]   -> ${microchipDevices.length} Microchip devices parsed`);
+
+  console.log("[build] Parsing SiFli SF32LB series (OpenSiFli/SiliconSchema)...");
+  const sifliDevices = parseAllSifliDevices(SIFLI_DIR);
+  console.log(`[build]   -> ${sifliDevices.length} SiFli devices parsed`);
+
+  console.log("[build] Parsing HPMicro RISC-V series (hpmicro/hpm-data)...");
+  const hpmDevices = parseAllHpmDevices(HPM_DIR);
+  console.log(`[build]   -> ${hpmDevices.length} HPMicro devices parsed`);
+
+  console.log("[build] Parsing Puya PY32/MS32 series (py32-rs/py32-data)...");
+  const puyaDevices = parseAllPuyaDevices(PY32_DIR, KICAD_SYMS_DIR);
+  console.log(`[build]   -> ${puyaDevices.length} Puya devices parsed`);
+
+  console.log("[build] Parsing Renesas RA0/RA2/RA4/RA6/RA8 series (FSP pinmapping)...");
+  const renesasDevices = parseAllRenesasRaDevices(RENESAS_EXTRACT_DIR);
+  console.log(`[build]   -> ${renesasDevices.length} Renesas RA devices parsed`);
+
+  console.log("[build] Parsing Infineon PSoC/XMC/TRAVEO series (Infineon/device-db)...");
+  const infineonDevices = parseAllInfineonDevices(INFINEON_DIR);
+  console.log(`[build]   -> ${infineonDevices.length} Infineon devices parsed`);
+
+  const renesasIndexJson = fs.existsSync(path.join(RENESAS_REPO_DIR, "index", "ra.json"))
+    ? JSON.parse(fs.readFileSync(path.join(RENESAS_REPO_DIR, "index", "ra.json"), "utf8"))
+    : null;
+  const renesasVer = renesasIndexJson?.version ? `FSP v${renesasIndexJson.version}` : getGitRev(RENESAS_REPO_DIR);
+  const cmsisPacks = collectCmsisRadarSnapshot();
+
+  const sources = [
+    { name: "STM32_open_pin_data", vendor: "ST", rev: getGitRev(STM32_DIR), count: stm32Mcus.length + stm32Boards.length, url: "https://github.com/STMicroelectronics/STM32_open_pin_data" },
+    { name: "ch32-data + schpcb_lib", vendor: "WCH (沁恒)", rev: getGitRev(CH32_DIR), count: ch32Devices.length, url: "https://github.com/ch32-rs/ch32-data" },
+    { name: "Espressif KiCad + esp-hal", vendor: "Espressif", rev: getGitRev(ESP_KICAD_DIR), count: espDevices.length, url: "https://github.com/espressif/kicad-libraries" },
+    { name: "mspm0-data-generated", vendor: "TI", rev: getGitRev(MSPM0_DIR), count: mspm0Devices.length, url: "https://github.com/mspm0-rs/mspm0-data-generated" },
+    { name: "Infineon/device-db", vendor: "Infineon (英飞凌)", rev: getGitRev(INFINEON_DIR), count: infineonDevices.length, url: "https://github.com/Infineon/device-db" },
+    { name: "Renesas FSP Pinmapping", vendor: "Renesas (瑞萨)", rev: renesasVer, count: renesasDevices.length, url: "https://github.com/renesas/fsp" },
+    { name: "Microchip (modm + KiCad)", vendor: "Microchip", rev: getGitRev(MODM_DIR), count: microchipDevices.length, url: "https://packs.download.microchip.com/Microchip.pidx" },
+    { name: "py32-rs/py32-data", vendor: "Puya (普冉)", rev: getGitRev(PY32_DIR), count: puyaDevices.length, url: "https://github.com/py32-rs/py32-data" },
+    { name: "hpmicro/hpm-data", vendor: "HPMicro (先楫)", rev: getGitRev(HPM_DIR), count: hpmDevices.length, url: "https://github.com/hpmicro/hpm-data" },
+    { name: "OpenSiFli/SiliconSchema", vendor: "SiFli (思澈)", rev: getGitRev(SIFLI_DIR), count: sifliDevices.length, url: "https://github.com/OpenSiFli/SiliconSchema" },
+    { name: "Nordic (modm + KiCad)", vendor: "Nordic", rev: getGitRev(KICAD_SYMS_DIR), count: nordicDevices.length, url: "https://github.com/NordicSemiconductor/nrfx" },
+    { name: "Raspberry Pi (modm + KiCad)", vendor: "Raspberry Pi", rev: getGitRev(KICAD_SYMS_DIR), count: rpDevices.length, url: "https://www.raspberrypi.com/documentation/microcontrollers/" },
+  ];
+
   const meta = {
-    catalog_version: "2026.12.3",
+    catalog_version: "2026.12.4",
     generated_at: new Date().toISOString(),
     stm32_open_pin_data_rev: getGitRev(STM32_DIR),
     ch32_data_rev: getGitRev(CH32_DIR),
@@ -2844,13 +2997,36 @@ function main() {
     espressif_soc_count: espSocs,
     espressif_module_count: espMods,
     espressif_board_count: espBoards,
+    cmsis_radar_packs: Object.keys(cmsisPacks).length,
+    sources,
   };
 
-  const stats = writeOutputs([...stm32Mcus, ...stm32Boards, ...ch32Devices, ...espDevices], meta);
+  const allBuilt = [
+    ...stm32Mcus,
+    ...stm32Boards,
+    ...ch32Devices,
+    ...espDevices,
+    ...mspm0Devices,
+    ...rpDevices,
+    ...nordicDevices,
+    ...microchipDevices,
+    ...sifliDevices,
+    ...hpmDevices,
+    ...puyaDevices,
+    ...renesasDevices,
+    ...infineonDevices,
+  ];
+  const stats = writeOutputs(allBuilt, meta);
+
+  // Save/update upstream radar snapshot baseline
+  const radarSnap = buildRadarSnapshot();
+  fs.writeFileSync(path.join(OUT_DIR, "upstream_radar.json"), JSON.stringify(radarSnap, null, 2) + "\n", "utf8");
+
   const elapsed = ((Date.now() - t0) / 1000).toFixed(2);
   console.log(`[done] Built ${stats.total} devices across ${stats.shardCount} shards in ${elapsed}s`);
   console.log(`[done]   catalog_index.json.gz : ${stats.indexKb} KB`);
   console.log(`[done]   catalog_shards.bin    : ${stats.archiveKb} KB (${stats.archiveMb} MB)`);
+  console.log(`[done]   upstream_radar.json   : ${radarSnap.cmsis_dfp_count} official CMSIS DFPs tracked`);
 }
 
 main();

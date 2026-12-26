@@ -844,4 +844,122 @@ mod tests {
             assert_eq!(m.category, DeviceCategory::ModuleCore);
         }
     }
+
+    #[test]
+    fn test_multi_vendor_expanded_catalog_integrity() {
+        let idx = db_catalog_index();
+        assert!(idx.devices.len() >= 4800, "Expected >=4800 total devices, got {}", idx.devices.len());
+        assert!(idx.meta.sources.len() >= 12, "Expected >=12 upstream sources in meta");
+        assert!(idx.meta.cmsis_radar_packs >= 500, "Expected >=500 CMSIS DFP radar entries");
+
+        let new_vendors = [
+            ("TI", 200usize),
+            ("Raspberry Pi", 9),
+            ("Nordic", 10),
+            ("Microchip", 300),
+            ("SiFli (思澈)", 30),
+            ("HPMicro (先楫)", 40),
+            ("Puya (普冉)", 90),
+            ("Renesas (瑞萨)", 180),
+            ("Infineon (英飞凌)", 500),
+        ];
+
+        for (vendor, min_count) in new_vendors {
+            let v_devs: Vec<_> = idx.devices.iter().filter(|d| d.vendor == vendor).collect();
+            assert!(
+                v_devs.len() >= min_count,
+                "Vendor {} expected >={} devices, got {}",
+                vendor,
+                min_count,
+                v_devs.len()
+            );
+
+            for sum in &v_devs {
+                let dev = resolve_device_with_variant(&sum.id, None)
+                    .unwrap_or_else(|| panic!("Failed to resolve {} ({})", sum.id, vendor));
+                assert!(!dev.pins.is_empty(), "{} has 0 pins", dev.part_number);
+                assert!(dev.clock_spec.is_some(), "{} missing clock_spec", dev.part_number);
+
+                // Every peripheral signal must map to at least one pin
+                for per in &dev.peripherals {
+                    for sig in &per.signals {
+                        let exists = dev.pins.iter().any(|pin| {
+                            pin.functions.iter().any(|f| {
+                                f.peripheral_instance == per.instance && f.signal == sig.name
+                            })
+                        });
+                        assert!(
+                            exists,
+                            "{} {} has orphan peripheral signal {}.{}",
+                            vendor, dev.part_number, per.instance, sig.name
+                        );
+                    }
+                }
+
+                // Default clock tree must evaluate with 0 errors
+                let clk_cfg = default_clock_for_device(&dev);
+                let proj = ProjectFile {
+                    schema_version: SCHEMA_VERSION.into(),
+                    catalog_version: CATALOG_VERSION.into(),
+                    name: "MultiVendorClk".into(),
+                    description: "".into(),
+                    device_id: dev.id.clone(),
+                    variant_id: None,
+                    requirements: vec![],
+                    pin_assignments: HashMap::new(),
+                    clock_config: clk_cfg,
+                    assignment_prefs: AssignmentPrefs::default(),
+                    created_at: "".into(),
+                    updated_at: "".into(),
+                };
+                let ce = evaluate_clock(&dev, &proj);
+                let errs: Vec<_> = ce.issues.iter().filter(|i| i.severity == "error").collect();
+                assert!(
+                    errs.is_empty(),
+                    "{} {} default clock had errors: {:?}",
+                    vendor,
+                    dev.part_number,
+                    errs
+                );
+            }
+        }
+
+        // Iconic real-world spot checks across all 9 newly added vendors
+        let mspm0 = resolve_device_with_variant("mspm0g3507rhb", None).unwrap();
+        assert_eq!(mspm0.pins.len(), 32);
+        assert!(mspm0.peripherals.iter().any(|p| p.peripheral_type == "CAN"));
+
+        let rp2040 = resolve_device_with_variant("rp2040", None).unwrap();
+        assert_eq!(rp2040.pins.len(), 56);
+        assert!(rp2040.peripherals.iter().any(|p| p.peripheral_type == "PIO"));
+        let rp2350b = resolve_device_with_variant("rp2350b", None).unwrap();
+        assert_eq!(rp2350b.pins.len(), 80);
+        let pico2 = resolve_device_with_variant("raspberry-pi-pico-2", None).unwrap();
+        assert_eq!(pico2.category, DeviceCategory::DevBoard);
+
+        let nrf52840 = resolve_device_with_variant("nrf52840", None).unwrap();
+        assert_eq!(nrf52840.pins.len(), 73);
+        assert!(nrf52840.peripherals.iter().any(|p| p.peripheral_type == "USB_FS"));
+        let nrf5340 = resolve_device_with_variant("nrf5340-qkaa", None).unwrap();
+        assert_eq!(nrf5340.pins.len(), 94);
+
+        let atm328 = resolve_device_with_variant("atmega328p-a", None).unwrap();
+        assert_eq!(atm328.pins.len(), 32);
+        let samd21 = resolve_device_with_variant("atsamd21g18a-a", None).unwrap();
+        assert_eq!(samd21.pins.len(), 48);
+
+        let sf52 = resolve_device_with_variant("sf32lb52bu36", None).unwrap();
+        assert_eq!(sf52.vendor, "SiFli (思澈)");
+        let hpm6750 = resolve_device_with_variant("hpm6750", None).unwrap();
+        assert!(hpm6750.peripherals.iter().any(|p| p.peripheral_type == "ETH"));
+        assert!(hpm6750.peripherals.iter().any(|p| p.peripheral_type == "USB_HS"));
+
+        let py030 = resolve_device_with_variant("py32f030f16", None).unwrap();
+        assert!(py030.peripherals.iter().any(|p| p.instance == "USART1"));
+
+        assert!(idx.devices.iter().any(|d| d.vendor == "Renesas (瑞萨)" && d.series == "RA8"));
+        assert!(idx.devices.iter().any(|d| d.vendor == "Renesas (瑞萨)" && d.series == "RA0"));
+        assert!(idx.devices.iter().any(|d| d.vendor == "Infineon (英飞凌)" && d.series.starts_with("PSoC6")));
+        assert!(idx.devices.iter().any(|d| d.vendor == "Infineon (英飞凌)" && d.series.starts_with("XMC")));
+    }
 }

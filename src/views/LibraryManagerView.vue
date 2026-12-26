@@ -36,22 +36,36 @@
 
     <div class="sub-body">
       <div v-if="store.catalogMeta" class="source-bar">
-        <span>
-          <strong>STM32_open_pin_data</strong>
-          <code class="mono">{{ store.catalogMeta.stm32_open_pin_data_rev }}</code>
-          ({{ store.catalogMeta.stm32_mcu_count }} MCU + {{ store.catalogMeta.stm32_board_count }} 开发板)
+        <template v-if="store.catalogMeta.sources && store.catalogMeta.sources.length">
+          <span v-for="src in store.catalogMeta.sources" :key="src.name">
+            <strong>{{ src.name }}</strong>
+            <code class="mono">{{ src.rev }}</code>
+            ({{ src.count }})
+          </span>
+        </template>
+        <template v-else>
+          <span>
+            <strong>STM32_open_pin_data</strong>
+            <code class="mono">{{ store.catalogMeta.stm32_open_pin_data_rev }}</code>
+            ({{ store.catalogMeta.stm32_mcu_count }} MCU + {{ store.catalogMeta.stm32_board_count }} 开发板)
+          </span>
+          <span>
+            <strong>ch32-data</strong>
+            <code class="mono">{{ store.catalogMeta.ch32_data_rev }}</code>
+            ({{ store.catalogMeta.ch32_mcu_count }} WCH 芯片)
+          </span>
+          <span v-if="store.catalogMeta.espressif_kicad_rev">
+            <strong>Espressif</strong>
+            <code class="mono">{{ store.catalogMeta.espressif_kicad_rev }}</code>
+            ({{ store.catalogMeta.espressif_soc_count || 0 }} SoC + {{ store.catalogMeta.espressif_module_count || 0 }} 官方模组 + {{ store.catalogMeta.espressif_board_count || 0 }} 开发板)
+          </span>
+        </template>
+        <span v-if="store.catalogMeta.cmsis_radar_packs" class="muted">
+          CMSIS-Pack 新品雷达监控 {{ store.catalogMeta.cmsis_radar_packs }} 个官方 DFP
         </span>
-        <span>
-          <strong>ch32-data</strong>
-          <code class="mono">{{ store.catalogMeta.ch32_data_rev }}</code>
-          ({{ store.catalogMeta.ch32_mcu_count }} WCH 芯片)
+        <span class="muted">
+          更新库：<code class="mono">npm run db:update</code> · 检测新品：<code class="mono">npm run db:check-updates</code>
         </span>
-        <span v-if="store.catalogMeta.espressif_kicad_rev">
-          <strong>Espressif</strong>
-          <code class="mono">{{ store.catalogMeta.espressif_kicad_rev }}</code>
-          ({{ store.catalogMeta.espressif_soc_count || 0 }} SoC + {{ store.catalogMeta.espressif_module_count || 0 }} 官方模组 + {{ store.catalogMeta.espressif_board_count || 0 }} 开发板)
-        </span>
-        <span class="muted">离线更新命令：<code class="mono">npm run db:update</code></span>
       </div>
 
       <div class="table-wrap">

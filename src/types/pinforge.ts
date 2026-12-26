@@ -147,6 +147,14 @@ export interface DeviceSummary {
   shard: string | null;
 }
 
+export interface CatalogSourceInfo {
+  name: string;
+  vendor: string;
+  rev: string;
+  count: number;
+  url?: string;
+}
+
 export interface CatalogMeta {
   catalog_version: string;
   generated_at: string;
@@ -160,6 +168,8 @@ export interface CatalogMeta {
   espressif_soc_count?: number;
   espressif_module_count?: number;
   espressif_board_count?: number;
+  cmsis_radar_packs?: number;
+  sources?: CatalogSourceInfo[];
   total_count: number;
 }
 

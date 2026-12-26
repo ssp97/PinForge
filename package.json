@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "db:build": "node scripts/update-catalog.mjs",
-    "db:update": "node scripts/update-catalog.mjs --pull"
+    "db:update": "node scripts/update-catalog.mjs --pull",
+    "db:check-updates": "node scripts/check-upstreams.mjs --remote"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.2.0",

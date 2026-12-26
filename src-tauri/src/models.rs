@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 pub const SCHEMA_VERSION: &str = "0.1.0";
-pub const CATALOG_VERSION: &str = "2026.12.3";
+pub const CATALOG_VERSION: &str = "2026.12.4";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -572,6 +572,16 @@ pub struct DeviceSummary {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CatalogSourceInfo {
+    pub name: String,
+    pub vendor: String,
+    pub rev: String,
+    pub count: usize,
+    #[serde(default)]
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CatalogMeta {
     pub catalog_version: String,
     pub generated_at: String,
@@ -590,6 +600,10 @@ pub struct CatalogMeta {
     pub espressif_module_count: usize,
     #[serde(default)]
     pub espressif_board_count: usize,
+    #[serde(default)]
+    pub cmsis_radar_packs: usize,
+    #[serde(default)]
+    pub sources: Vec<CatalogSourceInfo>,
     #[serde(default)]
     pub total_count: usize,
 }

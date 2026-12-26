@@ -1917,8 +1917,6 @@ pub fn hand_curated_catalog() -> Vec<DeviceDefinition> {
         build_mimxrt1062(),
         build_ch32v307(),
         build_ch32x035(),
-        build_rp2040(),
-        build_nrf52840(),
         build_devboard_ch32v307(),
     ]
 }
@@ -1932,6 +1930,8 @@ pub fn built_in_catalog() -> Vec<DeviceDefinition> {
         build_esp32_s3_wroom1,
         build_esp32_c3_mini1,
         build_devboard_esp32s3,
+        build_rp2040,
+        build_nrf52840,
     );
     hand_curated_catalog()
 }
