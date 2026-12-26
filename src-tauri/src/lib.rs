@@ -704,12 +704,30 @@ mod tests {
         assert!(v205.peripherals.len() >= 10);
         assert_eq!(v205.coverage.pins, CoverageLevel::Full);
 
-        // CH571D: honest missing pin-AF coverage, <= 20 pins, no unplaceable phantom peripherals
+        // CH571D: fused from official openwch/schpcb_lib with exact 20 physical pins & full peripherals!
         let ch571d = resolve_device_with_variant("CH571D", None).unwrap();
-        assert_eq!(ch571d.coverage.pins, CoverageLevel::Missing);
-        assert!(ch571d.pins.len() <= 20);
-        assert!(ch571d.peripherals.is_empty());
-        let ev571 = evaluate_device("CH571D", None, &[]).unwrap();
-        assert_eq!(ev571.status, MatchStatus::Unverified);
+        assert_eq!(ch571d.coverage.package, CoverageLevel::Full);
+        assert_eq!(ch571d.coverage.pins, CoverageLevel::Full);
+        assert_eq!(ch571d.pins.len(), 20);
+        assert!(ch571d.peripherals.iter().any(|p| p.instance == "UART0" && p.remap_groups.len() == 2));
+        assert!(ch571d.peripherals.iter().any(|p| p.instance == "UART1"));
+        assert!(ch571d.peripherals.iter().any(|p| p.instance == "SPI0"));
+        assert!(ch571d.peripherals.iter().any(|p| p.instance == "USBFS"));
+        assert!(ch571d
+            .pins
+            .iter()
+            .any(|p| p.id == "PA10" && p.functions.iter().any(|f| f.signal == "OSC32_IN")));
+        assert!(ch571d
+            .pins
+            .iter()
+            .any(|p| p.id == "PA11" && p.functions.iter().any(|f| f.signal == "OSC32_OUT")));
+
+        // CH582M: full 48-pin physical QFN48 with dual USBFS, 4x UART, SPI0, I2C0, DEBUG
+        let ch582m = resolve_device_with_variant("CH582M", None).unwrap();
+        assert_eq!(ch582m.coverage.package, CoverageLevel::Full);
+        assert_eq!(ch582m.coverage.pins, CoverageLevel::Full);
+        assert_eq!(ch582m.pins.len(), 48);
+        assert!(ch582m.peripherals.iter().any(|p| p.instance == "I2C0"));
+        assert!(ch582m.peripherals.iter().any(|p| p.instance == "USBFS2"));
     }
 }

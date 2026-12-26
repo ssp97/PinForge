@@ -27,6 +27,7 @@ const ROOT = path.resolve(__dirname, "..");
 const CACHE_DIR = path.join(ROOT, ".cache", "upstream");
 const STM32_DIR = path.join(CACHE_DIR, "STM32_open_pin_data");
 const CH32_DIR = path.join(CACHE_DIR, "ch32-data");
+const SCHPCB_DIR = path.join(CACHE_DIR, "schpcb_lib");
 const OUT_DIR = path.join(ROOT, "src-tauri", "data");
 
 const DO_PULL = process.argv.includes("--pull");
@@ -56,6 +57,11 @@ function ensureUpstreamRepos() {
       name: "ch32-data",
       dir: CH32_DIR,
       url: "https://github.com/ch32-rs/ch32-data.git",
+    },
+    {
+      name: "schpcb_lib",
+      dir: SCHPCB_DIR,
+      url: "https://github.com/openwch/schpcb_lib.git",
     },
   ];
   for (const r of repos) {
@@ -477,10 +483,13 @@ function buildPeripheralSpecsFromMap(instSignals, ipVersions = new Map()) {
       }
       if (signals.length < 3) continue;
     } else if (ptype === "PWM") {
-      const chs = sigNames.filter((s) => /^CH\d+$/.test(s) || /^OUT\d*$/.test(s));
+      const chs = sigNames
+        .filter((s) => /^CH\d+$/.test(s) || /^OUT\d*$/.test(s))
+        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
       if (chs.length === 0) continue;
       caps.push("pwm");
-      for (const s of chs.slice(0, 4)) {
+      const maxCh = instance === "PWM" ? 12 : 4;
+      for (const s of chs.slice(0, maxCh)) {
         signals.push({ name: s, required: true });
       }
     } else if (ptype === "CAN") {
@@ -1618,9 +1627,315 @@ function inferCh32Series(name) {
   return "CH32";
 }
 
+// ============================================================================
+// 3b. Official openwch/schpcb_lib KiCad Symbol Library Parser (CHXXX.kicad_sym)
+// ============================================================================
+
+function loadWchKicadSymbols() {
+  const symPath = path.join(SCHPCB_DIR, "KICAD", "CHXXX.kicad_sym");
+  const syms = new Map();
+  if (!fs.existsSync(symPath)) return syms;
+
+  const content = fs.readFileSync(symPath, "utf8");
+  const re = /\n\t\(symbol\s+"([^"]+)"/g;
+  const matches = [];
+  let m;
+  while ((m = re.exec(content)) !== null) {
+    matches.push({ name: m[1], start: m.index });
+  }
+  for (let i = 0; i < matches.length; i++) {
+    const { name, start } = matches[i];
+    const end = i + 1 < matches.length ? matches[i + 1].start : content.length;
+    const block = content.slice(start, end);
+    const pins = [];
+    const pinRe = /\(pin\s+(\w+)\s+\w+[\s\S]*?\(name\s+"([^"]*)"[\s\S]*?\(number\s+"([^"]*)"/g;
+    let pm;
+    while ((pm = pinRe.exec(block)) !== null) {
+      pins.push({ elec: pm[1], name: pm[2].trim(), number: pm[3].trim() });
+    }
+    if (pins.length > 0) {
+      syms.set(name.toUpperCase(), { origName: name, pins });
+    }
+  }
+  return syms;
+}
+
+function findWchKicadSymbol(syms, partNumber, pkgPinCount) {
+  const u = partNumber.toUpperCase();
+  const tryDirect = (key) => {
+    const s = syms.get(key);
+    return s ? { ...s, isAlias: false } : null;
+  };
+
+  let hit =
+    tryDirect(u) ||
+    tryDirect(u.replace(/[0-9]$/, "")) ||
+    tryDirect(u.replace(/[0-9]$/, "").replace(/^(CH32[A-Z]\d{3}[A-Z])[0-9A-Z]([A-Z])$/, "$1X$2")) ||
+    tryDirect(u.replace(/^(CH32[A-Z]\d{3}[A-Z][0-9A-Z]).*$/, "$1")) ||
+    tryDirect(u.replace(/^(CH32[A-Z]\d{3}[A-Z]).*$/, "$1"));
+
+  if (hit) return hit;
+
+  // Pin-for-pin compatible official WCH sibling package symbols
+  const aliases = {
+    CH571D: "CH591D",
+    CH573X: "CH592X",
+    CH581F: "CH582F",
+    CH564D: "CH564C",
+    CH32V203K6T6: "CH32V203K8T",
+    CH32X034F8P6: "CH32X033F8P6",
+    CH32X034F8U6: "CH32X035F8U6",
+    CH32L103F7P6: "CH32L103F8P6",
+    CH32M007K8U7: "CH32V007K8U",
+  };
+  const aliasKey = aliases[u];
+  if (aliasKey && syms.has(aliasKey)) {
+    const s = syms.get(aliasKey);
+    const perimeterCnt = s.pins.filter((p) => p.number !== "0" && p.number.toUpperCase() !== "EP").length;
+    if (perimeterCnt <= pkgPinCount + 2) {
+      return { ...s, isAlias: true, aliasOf: aliasKey };
+    }
+  }
+  return null;
+}
+
+function classifyWchKicadPin(rawName) {
+  const tokens = rawName
+    .split("/")
+    .map((t) => t.trim())
+    .filter(Boolean);
+
+  // Extract GPIO token (PA0..PG24, or CH641 PB3H/PB4H)
+  let gpioTok = null;
+  for (const t of tokens) {
+    if (/^P[A-G]\d{1,2}$/.test(t)) {
+      gpioTok = t;
+      break;
+    }
+    const hv = t.match(/^(P[A-G]\d{1,2})H$/);
+    if (hv) {
+      gpioTok = hv[1];
+      break;
+    }
+  }
+  if (gpioTok) {
+    return {
+      kind: "gpio",
+      gpioName: gpioTok,
+      otherTokens: tokens.filter((t) => t !== gpioTok && t !== `${gpioTok}H`),
+    };
+  }
+
+  const primary = (tokens[0] || rawName).toUpperCase();
+  if (/^(GND|VSS|VSSA)/.test(primary)) {
+    return { kind: "ground", gpioName: primary, otherTokens: [] };
+  }
+  if (/^(VDD|VIO|VDDA|VBAT|VDCID|VDCIA|VSW|VINTA|V12|V33|V5|VIN5|VHV|VREF\+|AVDD|DVDD|VSDIO)/.test(primary)) {
+    return { kind: "power", gpioName: primary, otherTokens: [] };
+  }
+  if (/^(NRST|RST#?|RESET)$/.test(primary)) {
+    return { kind: "reset", gpioName: primary, otherTokens: [] };
+  }
+  if (/^BOOT\d?$/.test(primary)) {
+    return { kind: "boot", gpioName: primary, otherTokens: [] };
+  }
+  if (/^(XI|XO|X32MI|X32MO|X32KI|X32KO|OSC_IN|OSC_OUT|OSCI|OSCO)$/.test(primary)) {
+    return { kind: "clock", gpioName: primary, otherTokens: [] };
+  }
+  return { kind: "special", gpioName: primary.replace(/\.$/, ""), otherTokens: tokens.slice(1) };
+}
+
+function parseWchKicadAltToken(rawTok, partUpper) {
+  const tok = rawTok.trim().toUpperCase();
+  if (!tok) return null;
+
+  // CH571 does not have PWM4/5/7/9 channels (when reusing CH591D QFN20 layout)
+  if (partUpper.startsWith("CH571") && /^PWM[4579]/.test(tok)) {
+    return null;
+  }
+
+  const parseRemapSuffix = (hasUnder, numStr) => {
+    if (!hasUnder) return "RM_0";
+    if (numStr) return `RM_${numStr}`;
+    return "RM_1";
+  };
+
+  // UART: TXD0..3 / RXD0..3 (+ _ / _2 / _3), CH645 TX1..2 / RX1..2
+  let m = tok.match(/^(TXD|RXD)(\d)(_(\d)?)?$/);
+  if (m) {
+    return {
+      instance: `UART${m[2]}`,
+      signal: m[1] === "TXD" ? "TX" : "RX",
+      ptype: "UART",
+      category: "peripheral",
+      remapCode: parseRemapSuffix(Boolean(m[3]), m[4]),
+    };
+  }
+  m = tok.match(/^(TX|RX)(\d)(_(\d)?)?$/);
+  if (m) {
+    return {
+      instance: `UART${m[2]}`,
+      signal: m[1],
+      ptype: "UART",
+      category: "peripheral",
+      remapCode: parseRemapSuffix(Boolean(m[3]), m[4]),
+    };
+  }
+  m = tok.match(/^(CTS|RTS)(\d)?(_(\d)?)?$/);
+  if (m) {
+    return {
+      instance: `UART${m[2] || "0"}`,
+      signal: m[1],
+      ptype: "UART",
+      category: "peripheral",
+      remapCode: null,
+    };
+  }
+
+  // SPI: SCK/SCK0/1/2, MOSI/1/2, MISO/1/2, SCS/1/2 (+ _ / _2)
+  m = tok.match(/^(SCK|MOSI|MISO|SCS)(\d)?(_(\d)?)?$/);
+  if (m) {
+    return {
+      instance: `SPI${m[2] || "0"}`,
+      signal: m[1] === "SCS" ? "NSS" : m[1],
+      ptype: "SPI",
+      category: "peripheral",
+      remapCode: parseRemapSuffix(Boolean(m[3]), m[4]),
+    };
+  }
+
+  // I2C: SCL/SDA (+ optional instance 1..5 + _ / _2 / _3)
+  m = tok.match(/^(SCL|SDA)(\d)?(_(\d)?)?$/);
+  if (m) {
+    return {
+      instance: `I2C${m[2] || "0"}`,
+      signal: m[1],
+      ptype: "I2C",
+      category: "peripheral",
+      remapCode: parseRemapSuffix(Boolean(m[3]), m[4]),
+    };
+  }
+
+  // USB FS / USB2 FS / USB HS
+  if (tok === "UD+" || tok === "UDP") {
+    return { instance: "USBFS", signal: "DP", ptype: "USB_FS", category: "peripheral", remapCode: null };
+  }
+  if (tok === "UD-" || tok === "UDM") {
+    return { instance: "USBFS", signal: "DM", ptype: "USB_FS", category: "peripheral", remapCode: null };
+  }
+  if (tok === "U2D+") {
+    return { instance: "USBFS2", signal: "DP", ptype: "USB_FS", category: "peripheral", remapCode: null };
+  }
+  if (tok === "U2D-") {
+    return { instance: "USBFS2", signal: "DM", ptype: "USB_FS", category: "peripheral", remapCode: null };
+  }
+  if (tok === "USB2DP") {
+    return { instance: "USBHS", signal: "DP", ptype: "USB_HS", category: "peripheral", remapCode: null };
+  }
+  if (tok === "USB2DM") {
+    return { instance: "USBHS", signal: "DM", ptype: "USB_HS", category: "peripheral", remapCode: null };
+  }
+
+  // Ethernet (CH565 / CH569)
+  const ethMap = {
+    ETXD0: "TXD0", ETXD1: "TXD1", ETXD2: "TXD2", ETXD3: "TXD3",
+    ETXEN: "TX_EN", ETXC: "TX_CLK", ETCKI: "REF_CLK",
+    ERXD0: "RXD0", ERXD1: "RXD1", ERXD2: "RXD2", ERXD3: "RXD3",
+    ERXDV: "CRS_DV", ERXC: "RX_CLK", EMDIO: "MDIO", EMDCK: "MDC",
+  };
+  if (ethMap[tok]) {
+    return { instance: "ETH", signal: ethMap[tok], ptype: "ETH", category: "peripheral", remapCode: null };
+  }
+
+  // SDIO / eMMC (CH565 / CH569 / CH645)
+  m = tok.match(/^(?:MD|SD)([0-7])$/);
+  if (m) {
+    return { instance: "SDIO", signal: `D${m[1]}`, ptype: "SDIO", category: "peripheral", remapCode: null };
+  }
+  if (tok === "MCMD" || tok === "SDCMD") {
+    return { instance: "SDIO", signal: "CMD", ptype: "SDIO", category: "peripheral", remapCode: null };
+  }
+  if (tok === "MSDCK" || tok === "SDCK") {
+    return { instance: "SDIO", signal: "CLK", ptype: "SDIO", category: "peripheral", remapCode: null };
+  }
+
+  // DVP / Camera (CH565)
+  m = tok.match(/^DD(\d{1,2})$/);
+  if (m) {
+    return { instance: "DVP", signal: `D${m[1]}`, ptype: "DCMI", category: "peripheral", remapCode: null };
+  }
+  if (tok === "DPCLK" || tok === "DHSYN" || tok === "DVSYN") {
+    const dvpSig = tok === "DPCLK" ? "PIXCLK" : tok === "DHSYN" ? "HSYNC" : "VSYNC";
+    return { instance: "DVP", signal: dvpSig, ptype: "DCMI", category: "peripheral", remapCode: null };
+  }
+
+  // PWM & Timers (CH57x/CH58x/CH59x/CH56x)
+  m = tok.match(/^PWM(\d+)(_(\d)?)?$/);
+  if (m) {
+    return {
+      instance: "PWM",
+      signal: `CH${m[1]}`,
+      ptype: "PWM",
+      category: "peripheral",
+      remapCode: null,
+    };
+  }
+  m = tok.match(/^TMR(\d+)(_(\d)?)?$/);
+  if (m) {
+    return {
+      instance: `TMR${m[1]}`,
+      signal: "CH1",
+      ptype: "PWM",
+      category: "peripheral",
+      remapCode: null,
+    };
+  }
+
+  // ADC channels
+  m = tok.match(/^(?:AIN|ADC)(\d+)$/);
+  if (m) {
+    return { instance: "ADC1", signal: `IN${m[1]}`, ptype: "ADC", category: "peripheral", remapCode: null };
+  }
+  if (/^CH5[789]/.test(partUpper)) {
+    m = tok.match(/^A(\d{1,2})$/);
+    if (m) {
+      return { instance: "ADC1", signal: `IN${m[1]}`, ptype: "ADC", category: "peripheral", remapCode: null };
+    }
+  }
+
+  // Debug pins
+  if (tok === "TIO" || tok === "DIO" || tok === "SWDIO" || tok === "SWD") {
+    return { instance: "DEBUG", signal: "SWDIO", ptype: "DEBUG", category: "debug", remapCode: null };
+  }
+  if (tok === "TCK" || tok === "DCK" || tok === "SWCLK" || tok === "SWC") {
+    return { instance: "DEBUG", signal: "SWCLK", ptype: "DEBUG", category: "debug", remapCode: null };
+  }
+  if (tok === "SWIO") {
+    return { instance: "DEBUG", signal: "SWIO", ptype: "DEBUG", category: "debug", remapCode: null };
+  }
+
+  // Crystal pins multiplexed onto GPIOs
+  if (tok === "X32KI" || tok === "OSC32IN") {
+    return { instance: "OSC_LSE", signal: "OSC32_IN", ptype: "OSC", category: "crystal", remapCode: null };
+  }
+  if (tok === "X32KO" || tok === "OSC32OUT") {
+    return { instance: "OSC_LSE", signal: "OSC32_OUT", ptype: "OSC", category: "crystal", remapCode: null };
+  }
+  if (tok === "XI" || tok === "OSC_IN" || tok === "OSCI") {
+    return { instance: "OSC_HSE", signal: "OSC_IN", ptype: "OSC", category: "crystal", remapCode: null };
+  }
+  if (tok === "XO" || tok === "OSC_OUT" || tok === "OSCO") {
+    return { instance: "OSC_HSE", signal: "OSC_OUT", ptype: "OSC", category: "crystal", remapCode: null };
+  }
+
+  return null;
+}
+
 function parseAllCh32Chips() {
   const chipsDir = path.join(CH32_DIR, "data", "chips");
   if (!fs.existsSync(chipsDir)) return [];
+  const kicadSyms = loadWchKicadSymbols();
+  console.log(`[build]   Loaded ${kicadSyms.size} WCH KiCad symbols from openwch/schpcb_lib`);
 
   const yamlCache = new Map();
   function loadYaml(absPath) {
@@ -1806,95 +2121,249 @@ function parseAllCh32Chips() {
 
     for (const pkgObj of packages) {
       const partName = (pkgObj && pkgObj.name) || chip.name;
-      if (HAND_CURATED_SKIP_CH32.has(partName.toUpperCase())) continue;
+      const uPart = partName.toUpperCase();
+      if (HAND_CURATED_SKIP_CH32.has(uPart)) continue;
 
       const pkgName = (pkgObj && pkgObj.package) || String(raw.Package || "LQFP48").split("/")[0];
       const pkgType = classifyPackageType(pkgName);
-      const pinCount = parsePinCountFromPackage(pkgName, Math.max(pinFuncMap.size + 4, 20));
+      let pinCount = parsePinCountFromPackage(pkgName, Math.max(pinFuncMap.size + 4, 20));
 
-      // Compute realistic GPIO cap that NEVER causes rendered pins > package pin_count!
-      const hardMaxGpio = Math.max(4, pinCount - 2);
-      let pkgTypicalGpio = hardMaxGpio;
-      if (pinCount <= 8) pkgTypicalGpio = 6;
-      else if (pinCount <= 10) pkgTypicalGpio = 8;
-      else if (pinCount <= 12) pkgTypicalGpio = 10;
-      else if (pinCount <= 16) pkgTypicalGpio = 14;
-      else if (pinCount <= 20) pkgTypicalGpio = 18;
-      else if (pinCount <= 24) pkgTypicalGpio = 21;
-      else if (pinCount <= 28) pkgTypicalGpio = 24;
-      else if (pinCount <= 32) pkgTypicalGpio = 28;
-      else if (pinCount <= 40) pkgTypicalGpio = 34;
-      else if (pinCount <= 48) pkgTypicalGpio = 40;
-      else if (pinCount <= 64) pkgTypicalGpio = 52;
-      else if (pinCount <= 68) pkgTypicalGpio = 56;
-      else if (pinCount <= 88) pkgTypicalGpio = 74;
+      const kicadSym = findWchKicadSymbol(kicadSyms, partName, pinCount);
+      const pins = [];
+      let gpioSet = new Set();
+      let pkgBasePeripherals = basePeripherals;
+      let hasEffectivePins = hasDetailedPins;
+      const discoveredDebugPins = [];
+      let discoveredHseIn = null;
+      let discoveredHseOut = null;
+      let discoveredLseIn = null;
+      let discoveredLseOut = null;
 
-      const maxAllowedGpio =
-        packages.length === 1 && rawGpioNum > 0
-          ? Math.min(rawGpioNum, hardMaxGpio)
-          : rawGpioNum > 0
-            ? Math.min(rawGpioNum, pkgTypicalGpio, hardMaxGpio)
-            : Math.min(pkgTypicalGpio, hardMaxGpio);
-
-      // Build ordered GPIO pin list (sorted by Port A..G then pin 0..23)
-      let gpioNames = [...pinFuncMap.keys()].sort((a, b) => {
-        const ma = a.match(/^P([A-Z])(\d+)$/);
-        const mb = b.match(/^P([A-Z])(\d+)$/);
-        if (ma && mb) {
-          if (ma[1] !== mb[1]) return ma[1].localeCompare(mb[1]);
-          return parseInt(ma[2], 10) - parseInt(mb[2], 10);
-        }
-        return a.localeCompare(b);
-      });
-
-      // Family-aware pruning ONLY when shared family YAML has more GPIOs than this package supports
-      if (gpioNames.length > maxAllowedGpio) {
-        const uPart = partName.toUpperCase();
-        const isV00x = /^CH32V00\d|^CH32M007/.test(uPart);
-        const isX0 = /^CH32X0|^CH643/.test(uPart);
-        const isStm32Compat = /^CH32[FVLMH]|^CH32X3/.test(uPart) && !isV00x && !isX0;
-
-        if (isStm32Compat) {
-          // Drop high ports first for STM32-compatible pinouts (PE*, PD3-15, PC0-12)
-          if (pinCount <= 68) {
-            gpioNames = gpioNames.filter((g) => {
-              const m = g.match(/^P([A-Z])(\d+)$/);
-              if (!m) return true;
-              const port = m[1];
-              const num = parseInt(m[2], 10);
-              if (port === "F" || port === "E") return false;
-              if (port === "D" && num > 2) return false;
-              return true;
-            });
-          }
-          if (gpioNames.length > maxAllowedGpio && pinCount <= 48) {
-            gpioNames = gpioNames.filter((g) => {
-              const m = g.match(/^P([A-Z])(\d+)$/);
-              if (!m) return true;
-              if (m[1] === "C" && parseInt(m[2], 10) < 13) return false;
-              return true;
-            });
-          }
+      if (kicadSym) {
+        // Use official openwch/schpcb_lib physical pinout (real 1..N pin numbers, power, RF, crystal & GPIOs!)
+        const rawSymPins = kicadSym.pins.filter(
+          (p) => p.number !== "0" && p.number.toUpperCase() !== "EP"
+        );
+        const perimeterPins = rawSymPins.length >= 6 ? rawSymPins : kicadSym.pins;
+        perimeterPins.sort((a, b) => {
+          const na = parseInt(a.number, 10);
+          const nb = parseInt(b.number, 10);
+          if (!Number.isNaN(na) && !Number.isNaN(nb)) return na - nb;
+          return a.number.localeCompare(b.number);
+        });
+        if (!kicadSym.isAlias && perimeterPins.length > pinCount) {
+          pinCount = perimeterPins.length;
         }
 
-        // If still above maxAllowedGpio (e.g. TSSOP20 / SOP8 / QFN20 / CH32X0 / CH641),
-        // keep the highest-priority pins for the family up to maxAllowedGpio
+        // If ch32-data lacked pin-AF tables (e.g. CH57x/CH58x/CH59x/CH56x/CH645/CH32X315),
+        // extract exact alternate functions directly from official WCH KiCad pin labels!
+        const kicadPinFuncs = new Map();
+        const kicadInstSignals = new Map();
+        const usedIds = new Map();
+
+        const classifiedPins = perimeterPins.map((sp, idx) => {
+          const cls = classifyWchKicadPin(sp.name);
+          const baseId = cls.kind === "gpio" ? cls.gpioName : `${cls.gpioName}_${sp.number || idx + 1}`;
+          const seenCnt = usedIds.get(baseId) || 0;
+          usedIds.set(baseId, seenCnt + 1);
+          const pinId = seenCnt === 0 ? baseId : `${baseId}_${sp.number || seenCnt + 1}`;
+          if (cls.kind === "gpio") gpioSet.add(pinId);
+          return { sp, idx, cls, pinId };
+        });
+
+        // Parse KiCad alternate tokens (for chips without ch32-data pin maps, plus debug/clock detection)
+        for (const item of classifiedPins) {
+          if (item.cls.kind !== "gpio") continue;
+          for (const rawTok of item.cls.otherTokens) {
+            const parsed = parseWchKicadAltToken(rawTok, uPart);
+            if (!parsed) continue;
+
+            if (parsed.ptype === "DEBUG") {
+              if (!discoveredDebugPins.some((d) => d.pin === item.pinId && d.signal === parsed.signal)) {
+                discoveredDebugPins.push({ pin: item.pinId, signal: parsed.signal });
+              }
+              continue;
+            }
+            if (parsed.instance === "OSC_HSE") {
+              if (parsed.signal === "OSC_IN") discoveredHseIn = item.pinId;
+              else if (parsed.signal === "OSC_OUT") discoveredHseOut = item.pinId;
+              continue;
+            }
+            if (parsed.instance === "OSC_LSE") {
+              if (parsed.signal === "OSC32_IN") discoveredLseIn = item.pinId;
+              else if (parsed.signal === "OSC32_OUT") discoveredLseOut = item.pinId;
+              continue;
+            }
+
+            if (!hasDetailedPins) {
+              if (!kicadInstSignals.has(parsed.instance)) {
+                kicadInstSignals.set(parsed.instance, {
+                  ptype: parsed.ptype,
+                  signals: new Set(),
+                  builtinPhy: parsed.ptype === "USB_HS" && hasBuiltinUsbHsPhy,
+                  builtinEthPhy: parsed.ptype === "ETH" && hasBuiltin10mEth,
+                  remapByCode: new Map(),
+                });
+              }
+              const entry = kicadInstSignals.get(parsed.instance);
+              entry.signals.add(parsed.signal);
+              if (parsed.remapCode) {
+                if (!entry.remapByCode.has(parsed.remapCode)) entry.remapByCode.set(parsed.remapCode, {});
+                entry.remapByCode.get(parsed.remapCode)[parsed.signal] = item.pinId;
+              }
+              if (!kicadPinFuncs.has(item.pinId)) kicadPinFuncs.set(item.pinId, []);
+              const flist = kicadPinFuncs.get(item.pinId);
+              const dup = flist.some(
+                (f) =>
+                  f.peripheral_instance === parsed.instance &&
+                  f.signal === parsed.signal &&
+                  f._remapCode === parsed.remapCode
+              );
+              if (!dup) {
+                flist.push({
+                  signal: parsed.signal,
+                  peripheral_instance: parsed.instance,
+                  peripheral_type: parsed.ptype,
+                  category: parsed.category,
+                  remap_group: null,
+                  _remapCode: parsed.remapCode,
+                });
+              }
+            }
+          }
+        }
+
+        if (!hasDetailedPins && kicadInstSignals.size > 0) {
+          const built = buildPeripheralSpecsFromMap(kicadInstSignals);
+          const localValidRemaps = new Set();
+          for (const spec of built) {
+            const entry = kicadInstSignals.get(spec.instance);
+            if (!entry || entry.remapByCode.size <= 1) continue;
+            const reqSigNames = new Set(spec.signals.filter((s) => s.required).map((s) => s.name));
+            const groups = [];
+            for (const [rid, pinsObj] of entry.remapByCode.entries()) {
+              const filteredPins = {};
+              for (const [sigName, pid] of Object.entries(pinsObj)) {
+                if (reqSigNames.size === 0 || reqSigNames.has(sigName)) {
+                  filteredPins[sigName] = pid;
+                }
+              }
+              if (Object.keys(filteredPins).length > 0 && (reqSigNames.size === 0 || [...reqSigNames].every((rs) => filteredPins[rs]))) {
+                const gid = `${spec.instance}_${rid}`;
+                groups.push({
+                  group_id: gid,
+                  label: `${spec.instance} 重映射 ${rid}`,
+                  pins: filteredPins,
+                });
+                localValidRemaps.add(gid);
+              }
+            }
+            if (groups.length > 1) {
+              spec.remap_groups = groups;
+            } else {
+              for (const g of groups) localValidRemaps.delete(g.group_id);
+            }
+          }
+          for (const flist of kicadPinFuncs.values()) {
+            for (const f of flist) {
+              if (f._remapCode) {
+                const gid = `${f.peripheral_instance}_${f._remapCode}`;
+                f.remap_group = localValidRemaps.has(gid) ? gid : null;
+              }
+              delete f._remapCode;
+            }
+          }
+          pkgBasePeripherals = built;
+          hasEffectivePins = built.length > 0;
+        }
+
+        const debugPinSet = new Set(discoveredDebugPins.map((d) => d.pin));
+        for (const item of classifiedPins) {
+          const posNum = parseInt(item.sp.number, 10) || item.idx + 1;
+          const { side, order } =
+            pkgType === "BGA"
+              ? { side: "left", order: posNum }
+              : computeQuadOrDualSideOrder(posNum, classifiedPins.length, pkgType);
+
+          const funcs = [];
+          if (item.cls.kind === "gpio") {
+            funcs.push({
+              signal: "GPIO",
+              peripheral_instance: "GPIO",
+              peripheral_type: "GPIO",
+              category: "gpio",
+            });
+            const srcFuncs = hasDetailedPins
+              ? pinFuncMap.get(item.cls.gpioName) || []
+              : kicadPinFuncs.get(item.pinId) || [];
+            for (const f of srcFuncs) {
+              funcs.push({ ...f });
+            }
+          }
+
+          const isBootPin =
+            item.cls.kind === "boot" ||
+            item.cls.otherTokens.some((t) => /^BOOT\d?$/i.test(t));
+          const isDbgPin = debugPinSet.has(item.pinId);
+          pins.push({
+            id: item.pinId,
+            physical_pin: item.sp.number || String(posNum),
+            gpio_name: item.cls.gpioName,
+            side,
+            order,
+            kind: item.cls.kind,
+            is_strapping: isDbgPin || isBootPin,
+            strapping_note: isDbgPin
+              ? "SWD/SDI 调试接口，复用时注意保留烧录通道"
+              : isBootPin
+                ? "启动模式选择脚，注意上电电平"
+                : null,
+            unrouted: false,
+            internal_use: null,
+            functions: funcs,
+          });
+        }
+      } else {
+        // Fallback when no KiCad symbol exists in openwch/schpcb_lib (very few packages)
+        const hardMaxGpio = Math.max(4, pinCount - 2);
+        let pkgTypicalGpio = hardMaxGpio;
+        if (pinCount <= 8) pkgTypicalGpio = 6;
+        else if (pinCount <= 10) pkgTypicalGpio = 8;
+        else if (pinCount <= 12) pkgTypicalGpio = 10;
+        else if (pinCount <= 16) pkgTypicalGpio = 14;
+        else if (pinCount <= 20) pkgTypicalGpio = 18;
+        else if (pinCount <= 24) pkgTypicalGpio = 21;
+        else if (pinCount <= 28) pkgTypicalGpio = 24;
+        else if (pinCount <= 32) pkgTypicalGpio = 28;
+        else if (pinCount <= 40) pkgTypicalGpio = 34;
+        else if (pinCount <= 48) pkgTypicalGpio = 40;
+        else if (pinCount <= 64) pkgTypicalGpio = 52;
+        else if (pinCount <= 68) pkgTypicalGpio = 56;
+        else if (pinCount <= 88) pkgTypicalGpio = 74;
+
+        const maxAllowedGpio =
+          packages.length === 1 && rawGpioNum > 0
+            ? Math.min(rawGpioNum, hardMaxGpio)
+            : rawGpioNum > 0
+              ? Math.min(rawGpioNum, pkgTypicalGpio, hardMaxGpio)
+              : Math.min(pkgTypicalGpio, hardMaxGpio);
+
+        let gpioNames = [...pinFuncMap.keys()].sort((a, b) => {
+          const ma = a.match(/^P([A-Z])(\d+)$/);
+          const mb = b.match(/^P([A-Z])(\d+)$/);
+          if (ma && mb) {
+            if (ma[1] !== mb[1]) return ma[1].localeCompare(mb[1]);
+            return parseInt(ma[2], 10) - parseInt(mb[2], 10);
+          }
+          return a.localeCompare(b);
+        });
+
         if (gpioNames.length > maxAllowedGpio) {
           const priorityScore = (g) => {
-            if (isV00x) {
-              // Real WCH CH32V00x SOP8/QFN12/SOP16/TSSOP20 pin availability priority
-              const v00xOrder = [
-                "PD1", "PD4", "PD5", "PD6", "PC1", "PC2", "PC4", "PA1", "PA2",
-                "PC0", "PC3", "PC5", "PC6", "PC7", "PD0", "PD2", "PD3", "PD7",
-              ];
-              const idx = v00xOrder.indexOf(g);
-              if (idx >= 0) return idx;
-            }
             const m = g.match(/^P([A-Z])(\d+)$/);
             const portRank = m ? m[1].charCodeAt(0) - 65 : 10;
             const num = m ? parseInt(m[2], 10) : 99;
             const fnCount = (pinFuncMap.get(g) || []).length;
-            // Prefer lower ports (PA, PB, PC) and pins with richer peripheral functions
             return 100 + portRank * 30 + num - Math.min(fnCount, 12);
           };
           const keepSet = new Set(
@@ -1902,26 +2371,65 @@ function parseAllCh32Chips() {
           );
           gpioNames = gpioNames.filter((g) => keepSet.has(g));
         }
-      }
 
-      // Fallback synthetic GPIO list if upstream YAML has no pin map yet (e.g. CH57x/CH58x/CH59x)
-      if (gpioNames.length === 0) {
-        const targetGpio = Math.min(maxAllowedGpio, 48);
-        for (let i = 0; i < targetGpio; i++) {
-          const port = String.fromCharCode(65 + Math.floor(i / 16));
-          gpioNames.push(`P${port}${i % 16}`);
+        if (gpioNames.length === 0) {
+          const targetGpio = Math.min(maxAllowedGpio, 48);
+          for (let i = 0; i < targetGpio; i++) {
+            const port = String.fromCharCode(65 + Math.floor(i / 16));
+            gpioNames.push(`P${port}${i % 16}`);
+          }
         }
+
+        gpioSet = new Set(gpioNames);
+        const layoutEntries = [
+          { name: "VDD", kind: "power" },
+          { name: "VSS", kind: "ground" },
+          ...gpioNames.map((g) => ({ name: g, kind: "gpio" })),
+        ];
+
+        layoutEntries.forEach((le, idx) => {
+          const posNum = idx + 1;
+          const { side, order } =
+            pkgType === "BGA"
+              ? { side: "left", order: posNum }
+              : computeQuadOrDualSideOrder(posNum, layoutEntries.length, pkgType);
+
+          const funcs = [];
+          if (le.kind === "gpio") {
+            funcs.push({
+              signal: "GPIO",
+              peripheral_instance: "GPIO",
+              peripheral_type: "GPIO",
+              category: "gpio",
+            });
+            for (const f of pinFuncMap.get(le.name) || []) {
+              funcs.push({ ...f });
+            }
+          }
+
+          pins.push({
+            id: le.name,
+            physical_pin: pkgType === "BGA" ? `A${posNum}` : `~${posNum}`,
+            gpio_name: le.name,
+            side,
+            order,
+            kind: le.kind,
+            is_strapping: false,
+            strapping_note: null,
+            unrouted: false,
+            internal_use: null,
+            functions: funcs,
+          });
+        });
       }
 
-      const gpioSet = new Set(gpioNames);
-      const uPart = partName.toUpperCase();
+      // Fill family-default debug pins if KiCad labels didn't explicitly name SWDIO/SWCLK/SWIO
       const isV00xFamily = /^CH32V00\d|^CH32M007|^CH641/.test(uPart);
       const isX0Family = /^CH32X0|^CH643/.test(uPart);
       const isCh5Family = /^CH5\d|^CH645/.test(uPart);
 
-      // Determine family-accurate debug pins (only when chip actually has pin data!)
-      const debugPins = [];
-      if (hasDetailedPins) {
+      const debugPins = [...discoveredDebugPins];
+      if (debugPins.length === 0 && hasEffectivePins) {
         if (isV00xFamily) {
           if (gpioSet.has("PD1")) debugPins.push({ pin: "PD1", signal: "SWIO" });
         } else if (isX0Family) {
@@ -1934,55 +2442,27 @@ function parseAllCh32Chips() {
           }
         }
       }
-      const debugPinSet = new Set(debugPins.map((d) => d.pin));
-
-      const pins = [];
-      const layoutEntries = [
-        { name: "VDD", kind: "power" },
-        { name: "VSS", kind: "ground" },
-        ...gpioNames.map((g) => ({ name: g, kind: "gpio" })),
-      ];
-
-      layoutEntries.forEach((le, idx) => {
-        const posNum = idx + 1;
-        const { side, order } =
-          pkgType === "BGA"
-            ? { side: "left", order: posNum }
-            : computeQuadOrDualSideOrder(posNum, layoutEntries.length, pkgType);
-
-        const funcs = [];
-        if (le.kind === "gpio") {
-          funcs.push({
-            signal: "GPIO",
-            peripheral_instance: "GPIO",
-            peripheral_type: "GPIO",
-            category: "gpio",
-          });
-          for (const f of pinFuncMap.get(le.name) || []) {
-            funcs.push({ ...f });
-          }
+      for (const dp of debugPins) {
+        const pObj = pins.find((p) => p.id === dp.pin);
+        if (pObj) {
+          pObj.is_strapping = true;
+          pObj.strapping_note = "SWD/SDI 调试接口，复用时注意保留烧录通道";
         }
-
-        const isDbg = debugPinSet.has(le.name);
-        pins.push({
-          id: le.name,
-          physical_pin: pkgType === "BGA" ? `A${posNum}` : `~${posNum}`,
-          gpio_name: le.name,
-          side,
-          order,
-          kind: le.kind,
-          is_strapping: isDbg,
-          strapping_note: isDbg ? "SWD/SDI 调试接口，复用时注意保留烧录通道" : null,
-          unrouted: false,
-          internal_use: null,
-          functions: funcs,
-        });
-      });
+      }
 
       const clockSpec = buildCh32ClockSpec(partName, maxFreq, gpioSet);
+      if (clockSpec) {
+        if (discoveredHseIn && discoveredHseOut) {
+          clockSpec.hse_pins = [discoveredHseIn, discoveredHseOut];
+        }
+        if (discoveredLseIn && discoveredLseOut) {
+          clockSpec.lse_pins = [discoveredLseIn, discoveredLseOut];
+        }
+      }
+
       let devPeripherals = [];
 
-      if (hasDetailedPins) {
+      if (hasEffectivePins) {
         // Filter peripherals & remap groups against actual pins present on this package (ZERO orphans!)
         const availableSigsByInst = new Map();
         for (const p of pins) {
@@ -1998,14 +2478,13 @@ function parseAllCh32Chips() {
         const keptInstances = new Set();
         const keptRemapIds = new Set();
 
-        for (const baseSpec of basePeripherals) {
+        for (const baseSpec of pkgBasePeripherals) {
           const availSigs = availableSigsByInst.get(baseSpec.instance);
           if (!availSigs || availSigs.size === 0) continue;
 
           const keptSignals = baseSpec.signals.filter((s) => availSigs.has(s.name));
           if (keptSignals.length === 0) continue;
 
-          // Ensure all required signals exist on this package (for multi-channel PWM/ADC require >= 1)
           const reqSignals = baseSpec.signals.filter((s) => s.required);
           const allReqPresent =
             baseSpec.peripheral_type === "PWM" || baseSpec.peripheral_type === "ADC"
@@ -2013,7 +2492,6 @@ function parseAllCh32Chips() {
               : reqSignals.every((rs) => availSigs.has(rs.name));
           if (!allReqPresent) continue;
 
-          // Keep only remap groups whose pins are ALL present on this package
           const validGroups = (baseSpec.remap_groups || []).filter((g) =>
             Object.values(g.pins).every((pid) => gpioSet.has(pid))
           );
@@ -2036,7 +2514,6 @@ function parseAllCh32Chips() {
               ...f,
               remap_group: f.remap_group && keptRemapIds.has(f.remap_group) ? f.remap_group : null,
             }));
-          // Deduplicate functions that became identical after clearing single-group remap_group
           const seenPinFn = new Set();
           p.functions = p.functions.filter((f) => {
             const k = `${f.peripheral_instance}|${f.signal}|${f.remap_group || ""}`;
@@ -2047,60 +2524,96 @@ function parseAllCh32Chips() {
         }
       }
 
-      // Add family-accurate DEBUG & OSC instances when present
+      // Add family-accurate DEBUG & OSC instances when present on GPIOs
       if (debugPins.length > 0) {
+        const addedDbgSigs = [];
         for (const dp of debugPins) {
           const pObj = pins.find((p) => p.id === dp.pin);
-          if (pObj) {
+          if (pObj && !pObj.functions.some((f) => f.peripheral_instance === "DEBUG" && f.signal === dp.signal)) {
             pObj.functions.push({
               signal: dp.signal,
               peripheral_instance: "DEBUG",
               peripheral_type: "DEBUG",
               category: "debug",
             });
+            addedDbgSigs.push(dp.signal);
           }
         }
-        devPeripherals.push({
-          instance: "DEBUG",
-          peripheral_type: "DEBUG",
-          capabilities: ["swd", "debug"],
-          signals: debugPins.map((dp) => ({ name: dp.signal, required: true })),
-          remap_groups: [],
-          requires_hse: false,
-          required_clock_mhz: null,
-          clock_tolerance_pct: null,
-          note: debugPins.length === 1 ? "单线 SDI 调试接口" : "两线 SWD/SDI 调试接口",
-        });
+        if (addedDbgSigs.length > 0) {
+          devPeripherals.push({
+            instance: "DEBUG",
+            peripheral_type: "DEBUG",
+            capabilities: ["swd", "debug"],
+            signals: [...new Set(addedDbgSigs)].map((s) => ({ name: s, required: true })),
+            remap_groups: [],
+            requires_hse: false,
+            required_clock_mhz: null,
+            clock_tolerance_pct: null,
+            note: addedDbgSigs.length === 1 ? "单线 SDI 调试接口" : "两线 SWD/SDI 调试接口",
+          });
+        }
       }
-      if (hasDetailedPins && clockSpec && clockSpec.hse_pins.length >= 2) {
+      if (hasEffectivePins && clockSpec && clockSpec.hse_pins.length >= 2) {
         const hp0 = pins.find((p) => p.id === clockSpec.hse_pins[0]);
         const hp1 = pins.find((p) => p.id === clockSpec.hse_pins[1]);
-        if (hp0) hp0.functions.push({ signal: "OSC_IN", peripheral_instance: "OSC", peripheral_type: "OSC", category: "crystal" });
-        if (hp1) hp1.functions.push({ signal: "OSC_OUT", peripheral_instance: "OSC", peripheral_type: "OSC", category: "crystal" });
-        devPeripherals.push({
-          instance: "OSC",
-          peripheral_type: "OSC",
-          capabilities: ["hse", "crystal"],
-          signals: [
-            { name: "OSC_IN", required: true },
-            { name: "OSC_OUT", required: true },
-          ],
-          remap_groups: [],
-          requires_hse: false,
-          required_clock_mhz: null,
-          clock_tolerance_pct: null,
-          note: "外部高速主晶振",
-        });
+        if (hp0 && hp1 && hp0.kind === "gpio" && hp1.kind === "gpio") {
+          hp0.functions.push({ signal: "OSC_IN", peripheral_instance: "OSC", peripheral_type: "OSC", category: "crystal" });
+          hp1.functions.push({ signal: "OSC_OUT", peripheral_instance: "OSC", peripheral_type: "OSC", category: "crystal" });
+          devPeripherals.push({
+            instance: "OSC",
+            peripheral_type: "OSC",
+            capabilities: ["hse", "crystal"],
+            signals: [
+              { name: "OSC_IN", required: true },
+              { name: "OSC_OUT", required: true },
+            ],
+            remap_groups: [],
+            requires_hse: false,
+            required_clock_mhz: null,
+            clock_tolerance_pct: null,
+            note: "外部高速主晶振",
+          });
+        }
+      }
+      if (hasEffectivePins && clockSpec && clockSpec.lse_pins.length >= 2) {
+        const lp0 = pins.find((p) => p.id === clockSpec.lse_pins[0]);
+        const lp1 = pins.find((p) => p.id === clockSpec.lse_pins[1]);
+        if (lp0 && lp1 && lp0.kind === "gpio" && lp1.kind === "gpio") {
+          lp0.functions.push({ signal: "OSC32_IN", peripheral_instance: "OSC_LSE", peripheral_type: "OSC", category: "crystal" });
+          lp1.functions.push({ signal: "OSC32_OUT", peripheral_instance: "OSC_LSE", peripheral_type: "OSC", category: "crystal" });
+          devPeripherals.push({
+            instance: "OSC_LSE",
+            peripheral_type: "OSC",
+            capabilities: ["lse", "crystal"],
+            signals: [
+              { name: "OSC32_IN", required: true },
+              { name: "OSC32_OUT", required: true },
+            ],
+            remap_groups: [],
+            requires_hse: false,
+            required_clock_mhz: null,
+            clock_tolerance_pct: null,
+            note: "外部 32.768 kHz 低速晶振",
+          });
+        }
       }
 
       const restrictions = [];
-      if (hasDetailedPins) {
+      if (kicadSym) {
+        const hasEpad = kicadSym.pins.some((p) => p.number === "0" || p.number.toUpperCase() === "EP");
+        if (hasEpad) {
+          restrictions.push("封装底部带有裸露散热焊盘（EPAD / Pin 0），PCB 设计时必须可靠接地（GND）。");
+        }
+        if (kicadSym.isAlias) {
+          restrictions.push(`封装物理引脚映射复用同系列官方符号 ${kicadSym.aliasOf}，绘制原理图前请复核数据手册引脚定义表。`);
+        }
+      } else if (hasEffectivePins) {
         restrictions.push(
-          "引脚物理脚号为按端口推导布局（ch32-data 上游暂未提供封装逐脚序号，画布以 ~N 标注，绘制原理图前请核对数据手册封装图）。"
+          "引脚物理脚号为按端口推导布局（画布以 ~N 标注，绘制原理图前请核对数据手册封装图）。"
         );
       } else {
         restrictions.push(
-          "上游 ch32-data 尚未收录该型号的外设引脚复用映射表，当前仅提供器件选型规格与通用 GPIO 占位，暂不支持外设引脚复用规划。"
+          "上游尚未收录该封装的外设引脚复用映射表，当前仅提供器件选型规格与通用 GPIO 占位。"
         );
       }
 
@@ -2122,18 +2635,18 @@ function parseAllCh32Chips() {
         internal_mcu: null,
         variants: [],
         coverage: {
-          package: hasDetailedPins ? "partial" : "missing",
-          pins: hasDetailedPins ? "full" : "missing",
-          conflict_rules: hasDetailedPins ? "full" : "missing",
-          clock_tree: hasDetailedPins ? "full" : "partial",
+          package: kicadSym ? "full" : hasEffectivePins ? "partial" : "missing",
+          pins: hasEffectivePins ? "full" : "missing",
+          conflict_rules: hasEffectivePins ? "full" : "missing",
+          clock_tree: hasEffectivePins ? "full" : "partial",
         },
-        data_source: "ch32-rs/ch32-data",
+        data_source: kicadSym ? "ch32-rs/ch32-data + openwch/schpcb_lib" : "ch32-rs/ch32-data",
         summary: `${chip.subfamily || chip.family || "WCH RISC-V MCU"} · ${maxFreq}MHz · ${flashKb}KB Flash / ${ramKb}KB RAM · ${pkgName}`,
         restrictions,
         peripherals: devPeripherals,
         pins,
         clock_spec: clockSpec,
-        _summary_periph_counts: rawStubPeripherals ? computePeriphCounts(rawStubPeripherals) : null,
+        _summary_periph_counts: !hasEffectivePins && rawStubPeripherals ? computePeriphCounts(rawStubPeripherals) : null,
       });
     }
   }
