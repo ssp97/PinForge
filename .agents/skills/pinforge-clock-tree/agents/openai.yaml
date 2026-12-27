@@ -1,0 +1,4 @@
+interface:
+  display_name: "PinForge 时钟树"
+  short_description: "按系列完善 MCU 时钟树、求解器和画布，核对真实器件覆盖与硬件约束"
+  default_prompt: "使用 $pinforge-clock-tree 检查 PinForge 的时钟覆盖，按当前任务完善目标系列的模型并在独立目录验证。"
