@@ -61,8 +61,8 @@ const edges = computed(() => {
     const from = byId[input];
     const [sx,sy] = layout.positions[input];
     const [tx,ty] = layout.positions[n.id];
-    const x = sx + (from.kind === "mux" ? 18 : from.kind === "osc" ? 56 : 40);
-    const end = tx - (n.kind === "mux" ? 21 : 43);
+    const x = sx + (from.kind === "mux" || from.kind === "add" ? 18 : from.kind === "osc" ? 56 : 40);
+    const end = tx - (n.kind === "mux" || n.kind === "add" ? 21 : 43);
     const y = ty + (i - (n.inputs.length-1)/2) * 42;
     const mid = Math.round((x+end)/2);
     const via = layout.routes?.[key]?.map(p => [...p]) ?? (sy === y ? [] : [[mid,sy],[mid,y]]);
@@ -72,7 +72,7 @@ const edges = computed(() => {
       via[via.length - 1][1] = y;
     }
     const d = "M" + [[x,sy], ...via, [end,y]].map(point => point.join(" ")).join(" L");
-    const used = results.value[n.id].upstream[0] === input && active.has(n.id);
+    const used = active.has(n.id) && (n.kind === "add" || results.value[n.id].upstream[0] === input);
     const state: keyof typeof colors = !used ? "off" : results.value[n.id].status === "error" ? "error"
       : results.value[n.id].status === "disabled" ? "off"
       : props.highlighted.has(n.id) && props.highlighted.has(input) ? "selected" : "active";

@@ -379,7 +379,7 @@ export type ClockValue = number | boolean | string;
 
 export interface ClockControl {
   id: string;
-  kind: "osc" | "mux" | "mul" | "div" | "timer" | "output" | "gate";
+  kind: "osc" | "mux" | "mul" | "div" | "add" | "timer" | "output" | "gate";
   inputs: string[];
   label: string;
   field: string;
@@ -387,6 +387,13 @@ export interface ClockControl {
   unit: number;
   hz: number;
   max: number;
+  value_min: number;
+  value_max: number;
+  value_step: number;
+  scale: number;
+  offset: number;
+  fit: boolean;
+  fit_fine: boolean;
   lock: string;
   pins: string;
   pin_ids: string[];

@@ -21,14 +21,26 @@ function checkProfile(id,g) {
     if (seen.has(key)) return;
     stack.add(key);
     for (const p of n.inputs??[]) visit(p);
-    if (!layouts[g.layout]?.positions[key]) throw Error(id+": missing position for "+key);
+    if (!layouts[g.layout]?.auto && !layouts[g.layout]?.positions[key]) throw Error(id+": missing position for "+key);
+    const numeric = !n.values?.length && n.field && n.kind !== "mux" && n.kind !== "osc" &&
+      Number.isFinite(n.value_min) && Number.isFinite(n.value_max) && n.value_max > 0;
     if (n.field) {
       if (fields.has(n.field)) throw Error(id+": duplicate field "+n.field);
       fields.add(n.field);
-      const options=n.kind==="mux" ? n.keys??n.inputs : n.kind==="osc" ? [true,false]:n.values;
-      if (!options.includes(g.defaults[n.field])) throw Error(id+": invalid "+n.field+" = "+g.defaults[n.field]);
+      if (numeric) {
+        const value = g.defaults[n.field];
+        const step = n.value_step ?? 1;
+        const steps = (value - n.value_min) / step;
+        if (!Number.isFinite(value) || value < n.value_min - 1e-9 || value > n.value_max + 1e-9 ||
+          !Number.isFinite(step) || step <= 0 || Math.abs(steps - Math.round(steps)) > 1e-6) {
+          throw Error(id+": invalid "+n.field+" = "+value);
+        }
+      } else {
+        const options=n.kind==="mux" ? n.keys??n.inputs : n.kind==="osc" ? [true,false]:n.values;
+        if (!options.includes(g.defaults[n.field])) throw Error(id+": invalid "+n.field+" = "+g.defaults[n.field]);
+      }
     }
-    if (n.values?.some(x=>!Number.isFinite(x)||x<=0)) throw Error(id+": invalid factors "+key);
+    if (!numeric && n.values?.some(x=>!Number.isFinite(x)||x<=0)) throw Error(id+": invalid factors "+key);
     stack.delete(key);
     seen.add(key);
   }
@@ -67,13 +79,15 @@ export function buildClocks({check=false,sdkDir,halDir,svdDir,draft}={}) {
     const stats=groups[family]??={main:0,partial:0,reference:0,generic:0};
     let id=manualRules.find(([prefix])=>part.startsWith(prefix))?.[1]??matched[part];
     if(!id && info) {
-      const graph=stInfo?stm32(stInfo,st.examples,hal):wch({...info,usb:!!(row.periph_counts.usb_fs||row.periph_counts.usb_hs)},ch.registers,sdk);
+      const graph=stInfo?stm32(stInfo,st.examples,hal,part):wch({...info,usb:info.usb||!!(row.periph_counts?.usb_fs||row.periph_counts?.usb_hs)},ch.registers,sdk);
       if(graph) {
         const shape=JSON.stringify(graph);
         id=byShape.get(shape);
         if(!id) {
           const stem=(stInfo?info.tree:family).toLowerCase().replace(/[^a-z0-9]+/g,"-");
-          id=stem+"-"+graph.defaults.target_sysclk_mhz+(graph.usb?"-usb":"");
+          const cap=(graph.nodes[graph.system]?.max??0)/1e6;
+          const base=stem+"-"+graph.defaults.target_sysclk_mhz+(graph.usb?"-usb":"");
+          id=cap && Math.abs(cap-graph.defaults.target_sysclk_mhz)>1e-6?base+"-max"+cap:base;
           if(manual[id]||generated[id]) throw Error("conflicting profiles "+id);
           checkProfile(id,graph);
           generated[id]=graph;

@@ -12,6 +12,16 @@ const factor = (kind,input,values,field,label,max) => ({...out(input,label,max),
   ...(field ? {field,solve:true,...(/^pll[mnpq]$/.test(field)?{lock:field.toUpperCase()}:{})}:{})});
 const div = (...args) => factor("div",...args);
 const mul = (...args) => factor("mul",...args);
+const numFactor = (kind,input,field,label,min,max,opts={}) => ({
+  kind, inputs:[input], field, label, solve:true,
+  value_min:min, value_max:max, value_step:opts.step ?? 1,
+  scale:opts.scale ?? 1, offset:opts.offset ?? 0,
+  fit:opts.fit ?? true, fit_fine:!!opts.fit_fine,
+  ...(opts.max ? {max:opts.max*MHz}:{}), ...(opts.lock ? {lock:opts.lock}:{})
+});
+const numDiv = (input,field,label,min,max,opts={}) => numFactor("div",input,field,label,min,max,opts);
+const numMul = (input,field,label,min,max,opts={}) => numFactor("mul",input,field,label,min,max,opts);
+const add = (inputs,label) => ({kind:"add",inputs,label});
 
 function base(reference, target, layout="main", scope="main") {
   return {reference,layout,scope,system:"SYSCLK",
@@ -162,44 +172,153 @@ function vco(info,max,hal) {
   return g;
 }
 
-// MP and N6 have multiple independent domains. Only expose the documented
-// reference path, not a speculative AHB derived from the application core.
-function application(info,examples) {
-  const mp1=info.family==="STM32MP1", n6=info.family==="STM32N6";
-  const sample=examples.find(e=>e.mcu.startsWith(n6?"STM32N6":mp1?info.tree==="STM32MP13"?"STM32MP13":"STM32MP15":info.tree==="STM32MP21"?"STM32MP21":"STM32MP25")
-    && (n6?e.cpu===600e6 && e.ic1===2:mp1?e.cpu===650e6:e.feedback===30));
-  if(!sample) return;
-  const rate=(n6||mp1?sample.cpu:sample.pll1)/MHz;
-  const g=base("ST · "+sample.file,rate,"path","reference");
-  const n=g.nodes;
-  const source=n6?"HSI":"HSE";
-  n[source]=osc((n6?sample.hsi:sample.hse)/MHz,source);
-  const m=n6?4:mp1?sample.pre:1;
-  const factor=n6?sample.feedback:mp1?sample.mul+sample.frac/8192:sample.feedback;
-  n.PLL_M=div(source,[m],null,"PLL1 ÷ "+m);
-  n.PLL_N=mul("PLL_M",[factor],null,"PLL1 × "+factor);
-  n.SYSCLK=div("PLL_N",[sample.ic1??1],null,n6?"IC1 · CPU":mp1?"MPU":"PLL1 · FOUT");
-  if(n6) {
-    g.scope="partial";
-    g.defaults.ic1_div=sample.ic1;
-    const other=examples.find(e=>e.mcu.startsWith("STM32N6") && e.cpu===800e6 && e.pll1===1600e6 && e.ic1===2);
-    if(other) {
-      // Couple the two observed input and feedback settings through the VCO constraint.
-      g.defaults.pllm=m;
-      g.defaults.plln=factor;
-      n.PLL_M=div(source,[1,m],"pllm","PLL1 · M");
-      n.PLL_N={...mul("PLL_M",[other.pll1/other.hsi,factor],"plln","PLL1 · N"),
-        ranges:[sample.pll1,other.pll1].map(v=>[v,v])};
+// N6 and MPx expose their real multi-domain trees instead of a board-only path.
+function application(info, examples, max) {
+  if (info.family === "STM32N6") {
+    const g = base("ST STM32N6 · RCC / IC domains", 800, "auto");
+    const n = g.nodes, d = g.defaults;
+    high(g, 64, 24, [4, 50]);
+    n.MSI4 = osc(4, "MSI · 4 MHz");
+    n.MSI16 = osc(16, "MSI · 16 MHz");
+    n.MSI = mux(["MSI4", "MSI16"], "msi_source", "MSI clock", "MSI4");
+    n.HSI_DIV = div("HSI", [1, 2, 4, 8], "hsi_div", "HSI prescaler");
+    Object.assign(d, { target_sysclk_mhz: 800, msi_source: "MSI4", hsi_div: 1 });
+    for (let k = 1; k <= 4; k++) {
+      const p = `pll${k}`;
+      n[`PLL${k}_MUX`] = mux(["HSI_DIV", "MSI", "HSE"], `${p}_source`, `PLL${k} source`, "HSI_DIV");
+      n[`PLL${k}_M`] = numDiv(`PLL${k}_MUX`, `${p}_m`, `PLL${k} · M`, 1, 63, {fit: true});
+      n[`PLL${k}_N`] = numMul(`PLL${k}_M`, `${p}_n`, `PLL${k} · N`, 16, 640, {fit: true});
+      n[`PLL${k}_FRAC`] = numMul(`PLL${k}_M`, `${p}_fracn`, `PLL${k} · FRACN`, 0, 0xFFFFFF,
+        {fit: true, fit_fine: true, scale: 1 / 0x1000000});
+      n[`PLL${k}_SUM`] = add([`PLL${k}_N`, `PLL${k}_FRAC`], `PLL${k} · Σ`);
+      n[`PLL${k}_P1`] = numDiv(`PLL${k}_SUM`, `${p}_p1`, `PLL${k} · P1`, 1, 7, {fit: true});
+      n[`PLL${k}`] = numDiv(`PLL${k}_P1`, `${p}_p2`, `PLL${k} · P2`, 1, 7, {fit: true});
+      Object.assign(d, { [`${p}_source`]: "HSI_DIV", [`${p}_m`]: 1, [`${p}_n`]: 25,
+        [`${p}_fracn`]: 0, [`${p}_p1`]: 1, [`${p}_p2`]: 1 });
     }
-    n.SYSCLK=div("PLL_N",[2,3,4,6,8],"ic1_div","IC1 · CPU",800);
+    for (const [id, field, label, initial] of [
+      ["IC1", "ic1", "IC1 · CPU", 2],
+      ["IC2", "ic2", "IC2 · SYSCLK", 2],
+      ["IC6", "ic6", "IC6 · NPU", 8],
+      ["IC11", "ic11", "IC11 · NPU RAM", 8],
+    ]) {
+      n[`${id}_MUX`] = mux(["PLL1", "PLL2", "PLL3", "PLL4"], `${field}_source`, `${label} source`, "PLL1");
+      n[id] = numDiv(`${id}_MUX`, `${field}_div`, label, 1, 256, {fit: true});
+      Object.assign(d, { [`${field}_source`]: "PLL1", [`${field}_div`]: initial });
+    }
+    n.CPU_MUX = mux(["HSI_DIV", "MSI", "HSE", "IC1"], "cpu_source", "CPU Clock Mux", "IC1");
+    n.CPU = out("CPU_MUX", "CPU", max);
+    n.SYSCLK_MUX = mux(["HSI_DIV", "MSI", "HSE", "IC2"], "sysclk_source", "System Clock Mux", "IC2");
+    n.SYSCLK = out("SYSCLK_MUX", "SYSCLK", max);
+    n.AHB = div("SYSCLK", [1, 2, 4, 8, 16, 32, 64, 128], "ahb_div", "HCLK", 400);
+    n.APB1 = div("AHB", [1, 2, 4, 8, 16, 32, 64, 128], "apb1_div", "APB1", 200);
+    n.APB2 = div("AHB", [1, 2, 4, 8, 16, 32, 64, 128], "apb2_div", "APB2", 200);
+    n.APB4 = div("AHB", [1, 2, 4, 8, 16, 32, 64, 128], "apb4_div", "APB4", 200);
+    n.APB5 = div("AHB", [1, 2, 4, 8, 16, 32, 64, 128], "apb5_div", "APB5", 200);
+    n.CORE = out("AHB", "CPU · AHB");
+    Object.assign(d, { cpu_source: "IC1", sysclk_source: "IC2", hse_mhz: 24,
+      ahb_div: 2, apb1_div: 2, apb2_div: 2, apb4_div: 2, apb5_div: 2 });
+    g.system = "SYSCLK";
+    return g;
   }
-  return g;
+
+  if (info.family === "STM32MP1") {
+    const tree = info.tree, mp13 = tree === "STM32MP13";
+    const sample = examples?.find(e => e.mcu.startsWith(mp13 ? "STM32MP13" : "STM32MP15"));
+    const g = base(sample ? "ST · " + sample.file : "ST " + tree + " · RCC / MPU domains", 650, "auto");
+    const n = g.nodes, d = g.defaults;
+    high(g, 64, 24, [4, 40]);
+    d.hse_enabled = true;
+    n.CSI = osc(64, "CSI oscillator");
+    n.HSI_DIV = div("HSI", [1, 2, 4, 8], "hsi_div", "HSI_DIV");
+    d.hsi_div = 1;
+    const pllDefaults = [
+      [3, 81, 2048, 1],
+      [3, 66, 5120, 2],
+      [2, 34, 6660, 2],
+      [2, 34, 6660, 2],
+    ];
+    for (let k = 1; k <= 4; k++) {
+      const p = `pll${k}`, [m, nValue, frac, pdiv] = pllDefaults[k - 1];
+      const maxN = k <= 2 ? 100 : 200;
+      n[`PLL${k}_MUX`] = mux(["HSI_DIV", "HSE", "CSI"], `${p}_source`, `PLL${k} source`, "HSE");
+      n[`PLL${k}_M`] = numDiv(`PLL${k}_MUX`, `${p}_m`, `PLL${k} · M`, 1, 64, {fit: true});
+      n[`PLL${k}_N`] = numMul(`PLL${k}_M`, `${p}_n`, `PLL${k} · N`, 25, maxN, {fit: true});
+      n[`PLL${k}_FRAC`] = numMul(`PLL${k}_M`, `${p}_fracv`, `PLL${k} · FRACV`, 0, 8191,
+        {fit: true, fit_fine: true, scale: 1 / 8192});
+      n[`PLL${k}_SUM`] = add([`PLL${k}_N`, `PLL${k}_FRAC`], `PLL${k} · Σ`);
+      n[`PLL${k}_P`] = numDiv(`PLL${k}_SUM`, `${p}_p`, `PLL${k} · P`, 1, 128, {fit: true});
+      Object.assign(d, { [`${p}_source`]: "HSE", [`${p}_m`]: m,
+        [`${p}_n`]: nValue, [`${p}_fracv`]: frac, [`${p}_p`]: pdiv });
+    }
+    n.MPU_DIV = div("PLL1_P", [2, 4, 8, 16], "mpu_div", "MPUDIV");
+    n.MPU_MUX = mux(["HSI_DIV", "HSE", "PLL1_P", "MPU_DIV"], "mpu_source", "MPUSS mux", "PLL1_P");
+    n.MPU = out("MPU_MUX", "MPU", max || 650);
+    n.AXI_MUX = mux(["HSI_DIV", "HSE", "PLL2_P"], "axi_source", "AXISS mux", "PLL2_P");
+    n.AXISS = out("AXI_MUX", "AXISS");
+    n.ACLK = div("AXISS", [1, 2, 3, 4], "axi_div", "ACLK");
+    if (mp13) {
+      n.MLH_MUX = mux(["HSI_DIV", "HSE", "CSI", "PLL3_P"], "mlahb_source", "MLAHBS mux", "PLL3_P");
+      n.MLHCLK = div("MLH_MUX", [1, 2, 4, 8, 16, 32, 64, 128, 256, 512], "mlahb_div", "MLHCLK");
+      Object.assign(d, { mlahb_source: "PLL3_P", mlahb_div: 2 });
+    } else {
+      n.MLH_MUX = mux(["HSI_DIV", "HSE", "CSI", "PLL3_P"], "mcu_source", "MCUSS mux", "PLL3_P");
+      n.MLHCLK = div("MLH_MUX", [1, 2, 4, 8, 16, 32, 64, 128, 256, 512], "mcu_div", "MLHCLK");
+      Object.assign(d, { mcu_source: "PLL3_P", mcu_div: 2 });
+    }
+    const apbs = mp13 ? [1, 2, 3, 4, 5, 6] : [1, 2, 3, 4, 5];
+    for (const i of apbs) {
+      const root = i <= 3 ? "MLHCLK" : "ACLK";
+      n[`PCLK${i}`] = div(root, [1, 2, 4, 8, 16], `apb${i}_div`, `PCLK${i}`);
+      d[`apb${i}_div`] = 1;
+    }
+    Object.assign(d, { target_sysclk_mhz: 650, hse_mhz: 24, mpu_source: "PLL1_P",
+      mpu_div: 2, axi_source: "PLL2_P", axi_div: 1 });
+    g.system = "MPU";
+    return g;
+  }
+
+  if (info.family === "STM32MP2") {
+    const tree = info.tree, mp21 = tree === "STM32MP21";
+    const sample = examples?.find(e => e.mcu.startsWith(mp21 ? "STM32MP21" : "STM32MP25"));
+    const g = base(sample ? "ST · " + sample.file : "ST " + tree + " · RCC / XBAR domains", 1200, "auto");
+    const n = g.nodes, d = g.defaults;
+    high(g, 64, 40, [4, 64]);
+    d.hse_enabled = true;
+    for (const k of [1, 4]) {
+      const p = `pll${k}`;
+      n[`PLL${k}_MUX`] = mux(["HSI", "HSE"], `${p}_source`, `PLL${k} source`, "HSE");
+      n[`PLL${k}_FBDIV`] = numMul(`PLL${k}_MUX`, `${p}_fbdiv`, `PLL${k} · FBDIV`, 1, 4095, {fit: true});
+      n[`PLL${k}_FRAC`] = numMul(`PLL${k}_MUX`, `${p}_fracin`, `PLL${k} · FRACIN`, 0, 0xFFFFFF,
+        {fit: true, fit_fine: true, scale: 1 / 0x1000000});
+      n[`PLL${k}_SUM`] = add([`PLL${k}_FBDIV`, `PLL${k}_FRAC`], `PLL${k} · Σ`);
+      n[`PLL${k}_FREF`] = numDiv(`PLL${k}_SUM`, `${p}_frefdiv`, `PLL${k} · FREFDIV`, 1, 63, {fit: true});
+      n[`PLL${k}_POST1`] = numDiv(`PLL${k}_FREF`, `${p}_postdiv1`, `PLL${k} · POSTDIV1`, 1, 7, {fit: true});
+      n[`PLL${k}`] = numDiv(`PLL${k}_POST1`, `${p}_postdiv2`, `PLL${k} · POSTDIV2`, 1, 7, {fit: true});
+      Object.assign(d, { [`${p}_source`]: "HSE", [`${p}_fbdiv`]: 30, [`${p}_fracin`]: 0,
+        [`${p}_frefdiv`]: 1, [`${p}_postdiv1`]: 1, [`${p}_postdiv2`]: 1 });
+    }
+    n.XBAR_SRC = mux(["PLL4", "PLL1"], "xbar_source", "XBAR0 source", "PLL4");
+    n.XBAR_FINDIV = numDiv("XBAR_SRC", "xbar_findiv", "XBAR0 · FINDIV", 1, 64, {fit: true});
+    n.XBAR0 = numDiv("XBAR_FINDIV", "xbar_prediv", "XBAR0 · PREDIV", 1, 1024, {fit: true});
+    n.LSMCU = div("XBAR0", [1, 2], "lsmcu_div", "LSMCU clock");
+    for (let i = 1; i <= 5; i++) {
+      n[`APB${i}`] = div("LSMCU", [1, 2, 4, 8, 16], `apb${i}_div`, `APB${i}`);
+      d[`apb${i}_div`] = 1;
+    }
+    n.CA35 = out("PLL1", "CA35");
+    n.SYSCLK = out("PLL1", "SYSCLK", max || 1200);
+    Object.assign(d, { target_sysclk_mhz: 1200, hse_mhz: 40, xbar_source: "PLL4",
+      xbar_findiv: mp21 ? 4 : 3, xbar_prediv: 1, lsmcu_div: 2 });
+    g.system = "SYSCLK";
+    return g;
+  }
 }
 
-export function stm32(info,examples,hal) {
+export function stm32(info, examples, hal, part = "") {
   const {family,tree}=info;
-  const max=info.mhz || frequencyLimit(tree,family);
-  if (family.startsWith("STM32MP") || family==="STM32N6") return application(info,examples);
+  const max=info.mhz || frequencyLimit(tree,family,part);
+  if (family.startsWith("STM32MP") || family==="STM32N6") return application(info,examples,max);
   if (!max) return;
   if (/^STM32F[013]$/.test(family)) return classic(info,max);
   if (/^STM32(F[247]|H[57]|G[04]|L4\+?|L5|U[05]|WB|WBA|WL)$/.test(family)) return vco(info,max,hal);
@@ -235,15 +354,21 @@ export function stm32(info,examples,hal) {
     system(g,max,["HSE","MSI","HSI"]); buses(g,max);
     if(info.usb)usb(g,"HSI48");
   } else if(["STM32WB0","STM32WL3","STM32WL4"].includes(family)) {
-    // RC64MPLL and direct HSI path, common to BLE/sub-GHz variants.
-    const wb=family==="STM32WB0";
+    const wb=family==="STM32WB0", limit=max||64;
+    g.layout="auto";
     high(g,64,wb?32:48,wb?[32,32]:[48,48]);
+    const hseDivs=wb?[1,2,4,8,16,32]:[1,2,3,6,12,24,48];
+    const sysDivs=[1,2,4,8,16,32,64];
+    n.HSE_DIV=div("HSE",hseDivs,"hse_div","HSE prescaler");
+    n.HSI_DIV=div("HSI",sysDivs,"hsi_div","HSI prescaler");
     n.PLL=mul("HSE",[wb?2:4/3],null,"RC64MPLL");
-    d.sysclk_source="HSI";
-    system(g,64,["HSE","PLL","HSI"]);
-    buses(g,64,0,0,{divisors:[1,2,4,8,16],st:false});
-    n.APB1=out("AHB","APB1");
-    g.scope="partial";
+    n.PLL_DIV=div("PLL",sysDivs,"pll_div","RC64MPLL prescaler");
+    n.SYS_MUX={...mux(["HSE_DIV","HSI_DIV","PLL_DIV"],"sysclk_source","System Clock Mux","HSI"),keys:["HSE","HSI","PLL"]};
+    n.SYSCLK=out("SYS_MUX","SYSCLK",limit);
+    n.AHB=out("SYSCLK","AHB");
+    n.CORE=out("SYSCLK","CPU · DMA");
+    n.APB1=out("SYSCLK","APB1");
+    Object.assign(d,{sysclk_source:"HSI",hse_div:1,hsi_div:1,pll_div:1});
   } else return;
   return g;
 }
@@ -261,7 +386,6 @@ export function wch(info, registers, sdk) {
       tree==="ch641"?"ch641":family==="CH643"?"ch643":"ch32x035";
     const freq=Math.max(...sdk[source].rates);
     const g=base(ref+source,freq,"small"),n=g.nodes;
-    if (direct) g.scope="partial";
     high(g,direct?48:24,ext?24:0,[4,24]);
     if (!direct) {
       if (ext)n.PLL_MUX=mux(["HSE","HSI"],"pll_source","PLL source","HSI");
@@ -282,7 +406,7 @@ export function wch(info, registers, sdk) {
     const id=old?"ch32v103":tree==="l1"?"ch32l103":family.startsWith("CH32F")?"ch32f20x":
       family.startsWith("CH32V3")?"ch32v307":"ch32v20x";
     const max=fast?192:family==="CH32M103"?72:Math.max(...sdk[id].rates);
-    const g=base(ref+family,max,"compact",family==="CH32V103"?"partial":"main"),n=g.nodes;
+    const g=base(ref+family,max,"compact"),n=g.nodes;
     high(g,8,8,[4,16]);low(g,40);
     n.HSI_DIV=div("HSI",[1,2],"hsi_div","HSI pre");
     n.HSE_DIV=div("HSE",[1,2],"pllm","HSE pre");
@@ -306,37 +430,100 @@ export function wch(info, registers, sdk) {
     g.defaults.ahb_div=2;
     return g;
   }
-  if (["h4","v4x7","x315"].includes(tree)) {
-    const highCore=tree==="h4", x=tree==="x315";
-    const max=x?480:400;
-    const g=base(ref+family,tree==="v4x7"?200:max,"small","partial"),n=g.nodes;
-    high(g,highCore?25:20,0);
-    if (x) {
-      n.PLL_N=mul("HSI",[24],null,"USBHS PLL");
-      n.PLL=div("PLL_N",[1,2],"pllp","SYSPLL");
-    }else{
-      // Only the SDK's non-overclocked integer paths are enabled.
-      n.PLL=mul("HSI",highCore?[16]:[6,12,20],highCore?null:"plln","SYSPLL",max);
-      if(!highCore)g.defaults.plln=20;
-    }
-    n.SYSCLK=out("PLL","SYSCLK",max);
-    g.defaults.ahb_div=highCore?4:2;
-    n.AHB=div("SYSCLK",highCore?[4]:x?[1,2]:[2],"ahb_div",highCore?"HCLK · V3F":"HCLK",highCore?100:x?240:200);
-    if (tree==="v4x7") {g.system="AHB";n.AHB.label="HCLK · CPU";n.SYSCLK.label="SYSCLK · SDK";}
-    else n.CORE=out("SYSCLK",highCore?"V5F":"CPU");
+  if (tree==="v4x7") {
+    const g=base(ref+family,200,"auto"), n=g.nodes, d=g.defaults;
+    high(g,20,25,[4,25]);
+    Object.assign(d,{hse_enabled:false,hse_mhz:25,sysclk_source:"PLL",pll_source:"HSI",
+      syspll_div:1,syspll_mul:20,ahb_div:2,apb1_div:1,apb2_div:1});
+    n.USBHS480=osc(480,"USBHS PLL · 480 MHz");
+    n.ETH500=osc(500,"ETH PLL · 500 MHz");
+    n.USBSS320=osc(320,"USBSS PLL · 320 MHz");
+    n.ETH333=osc(333,"ETH PLL · 333 MHz");
+    n.PLL_MUX=mux(["HSI","HSE"],"pll_source","PLL source","HSI");
+    n.PLL_DIV=numDiv("PLL_MUX","syspll_div","SYSPLLDIV",1,64,{fit:true});
+    n.PLL=mul("PLL_DIV",[8,9,10,11,12,12.5,13,13.5,14,14.5,15,15.5,16,16.5,17,17.5,18,18.5,19,19.5,20,21,22,24,26,28,30,32,34,36,38,40],"syspll_mul","SYSPLL",500);
+    n.SYSPLL_SEL=mux(["PLL","USBHS480","ETH500","USBSS320","ETH333"],"sysclk_source","SYSCLK selection","PLL");
+    n.SYSCLK=out("SYSPLL_SEL","SYSCLK",500);
+    n.AHB=div("SYSCLK",ahb,"ahb_div","HCLK · CPU",200);
+    n.APB1=div("AHB",apb,"apb1_div","APB1");
+    n.APB2=div("AHB",apb,"apb2_div","APB2");
+    g.system="AHB";
     return g;
   }
-  if (tree==="CH564" || tree==="CH569"){
-    const g=base(tree==="CH564"?"CH564DS0 Fig 1-3":"WCH CH56x_clk.c",120,"small","partial");
-    const n=g.nodes;
-    if(tree==="CH564"){
-      high(g,20,0); n.PLL_N=mul("HSI",[24],null,"USB PLL");
-    } else n.PLL_N=osc(480,"USB PHY PLL");
-    const options=sdk.ch569.rates.filter(f=>f>=30).map(f=>480/f).sort((a,b)=>a-b);
-    g.defaults.pllp=4;
-    n.PLL=div("PLL_N",options,"pllp","PLL DIV",120);
+  if (tree==="h4") {
+    const g=base(ref+family,400,"auto"), n=g.nodes, d=g.defaults;
+    const usbDivs=[1,1.5,2,2.5,3,3.5,4,4.5,5,5.5,6,6.5,7.5,8,9.5,10];
+    high(g,25,25,[4,25]);
+    Object.assign(d,{hse_enabled:false,hse_mhz:25,pll_source:"HSI",pll_src_div:1,
+      syspll_mul:16,serdes_mul:25,syspll_sel:"PLL",sysclk_source:"PLL",fpre:1,
+      ahb_div:4,apb1_div:1,apb2_div:1,usbfs_source:"USBHS480",usb_div:10});
+    n.USBHS480=osc(480,"USBHS PLL · 480 MHz");
+    n.ETH500=osc(500,"ETH PLL · 500 MHz");
+    n.USBSS125=osc(125,"USBSS PLL · 125 MHz");
+    n.SERDES_MUL=mul("HSE",[25,28,30,32,35,38,40,45,50,56,60,64,70,76,80,90],"serdes_mul","SERDES PLL · MUL");
+    n.SERDES=div("SERDES_MUL",[2],null,"SERDES PLL ÷ 2");
+    n.PLL_MUX=mux(["HSI","HSE","USBHS480","ETH500","USBSS125","SERDES"],"pll_source","PLL source","HSI");
+    n.PLL_SRC_DIV=numDiv("PLL_MUX","pll_src_div","PLL source divider",1,64,{fit:true});
+    n.PLL=mul("PLL_SRC_DIV",[4,6,7,8,8.5,9,9.5,10,10.5,11,11.5,12,12.5,13,14,15,16,17,18,19,20,22,24,26,28,30,32,34,36,38,40,59],"syspll_mul","PLL");
+    n.SYSPLL_SEL=mux(["PLL","USBHS480","ETH500","SERDES","USBSS125"],"syspll_sel","SYSPLL output","PLL");
+    n.SYS_MUX={...mux(["HSI","HSE","SYSPLL_SEL"],"sysclk_source","System Clock Mux","HSI"),keys:["HSI","HSE","PLL"]};
+    n.SYSCLK=out("SYS_MUX","SYSCLK",400);
+    n.V5F=div("SYSCLK",[1,2,4],"fpre","V5F core",400);
+    n.HCLK=div("SYSCLK",ahb,"ahb_div","HCLK · V3F",160);
+    n.CORE=out("HCLK","V3F core",160);
+    n.APB1=div("HCLK",apb,"apb1_div","APB1");
+    n.APB2=div("HCLK",apb,"apb2_div","APB2");
+    n.USB_FS_MUX=mux(["PLL","USBHS480"],"usbfs_source","USBFS source","USBHS480");
+    n.PERIPH_USB=div("USB_FS_MUX",usbDivs,"usb_div","USB FS");
+    g.usb="PERIPH_USB";
+    g.system="V5F";
+    return g;
+  }
+  if (tree==="x315") {
+    const g=base(ref+family,480,"auto"), n=g.nodes, d=g.defaults;
+    high(g,20,20,[4,20]);
+    Object.assign(d,{hse_enabled:false,hse_mhz:20,sysclk_source:"PLL",plldiv_source:"USBHS_PLL",
+      plldiv:2,pllhs_source:"480",ahb_div:1,fpre:2,apb2_div:1});
+    n.USBHS_PLL=osc(480,"USBHS PLL");
+    n.USBSS_PLL=osc(625,"USBSS PLL");
+    n.PLL125=osc(125,"PLL · 125 MHz");
+    n.PLL357=osc(357,"PLL · 357 MHz");
+    n.PLLDIV_SRC=mux(["USBHS_PLL","USBSS_PLL"],"plldiv_source","PLLDIV source","USBHS_PLL");
+    n.PLLDIV=div("PLLDIV_SRC",range(2,16),"plldiv","PLLDIV");
+    n.PLLHS_MUX={...mux(["PLL125","PLL357","USBSS_PLL","USBHS_PLL","PLLDIV"],"pllhs_source","PLLHS source","480"),keys:["125","357","625","480","PLLDIV"]};
+    n.SYS_MUX={...mux(["HSI","HSE","PLLHS_MUX"],"sysclk_source","System Clock Mux","HSI"),keys:["HSI","HSE","PLL"]};
+    n.SYSCLK=out("SYS_MUX","SYSCLK",625);
+    n.CORE=div("SYSCLK",ahb,"ahb_div","CORE",480);
+    n.HCLK=div("CORE",[1,2],"fpre","HCLK",240);
+    n.APB1=out("HCLK","APB1");
+    n.APB2=div("HCLK",apb,"apb2_div","APB2");
+    g.system="CORE";
+    return g;
+  }
+  if (tree==="CH564") {
+    const g=base("CH564DS0 Fig 1-3",120,"auto"), n=g.nodes;
+    high(g,20,0);
+    n.PLL_N=mul("HSI",[24],null,"USB PLL");
+    n.PLL=div("PLL_N",[4,5,6,8,16],"pllp","PLL DIV",120);
     n.SYSCLK=out("PLL","SYSCLK",120);
     n.CORE=out("SYSCLK","CPU");
+    g.defaults.pllp=4;
+    return g;
+  }
+  if (tree==="CH569") {
+    const g=base("WCH CH56x_clk.c",120,"auto"), n=g.nodes, d=g.defaults;
+    n.OSC_2M=osc(2,"OSC · 2 MHz");
+    n.HSE={...osc(30,"HSE · 30 MHz"),field:"hse_enabled",tune:"hse_mhz",pins:"OSC_HSE",solve:true,ranges:bounds(4,40)};
+    n.USB_PHY_PLL=osc(480,"USB PHY PLL");
+    n.PLL_DIV=numDiv("USB_PHY_PLL","pllp","PLL DIV",1,16,{fit:true,lock:"PLLP"});
+    n.OSC_DIV=numDiv("HSE","osc_div","OSC DIV",1,15,{fit:true});
+    n.PLL_SOURCE=mux(["HSE","PLL_DIV"],"pll_source","PLL source","PLL_DIV");
+    n.OSC_SOURCE=mux(["OSC_2M","OSC_DIV"],"osc_source","OSC source","OSC_2M");
+    n.SYS_MUX={...mux(["OSC_SOURCE","PLL_SOURCE"],"sysclk_source","System Clock Mux","PLL"),keys:["OSC","PLL"]};
+    n.SYSCLK=out("SYS_MUX","SYSCLK",120);
+    n.CORE=out("SYSCLK","CPU");
+    Object.assign(d,{hse_enabled:false,hse_mhz:30,pll_source:"PLL_DIV",osc_source:"OSC_2M",
+      sysclk_source:"PLL",pllp:4,osc_div:1});
     return g;
   }
 }

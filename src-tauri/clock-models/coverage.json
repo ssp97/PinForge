@@ -1,12 +1,12 @@
 {
   "totals": {
-    "main": 2890,
-    "partial": 125,
-    "reference": 242,
+    "main": 3257,
+    "partial": 0,
+    "reference": 0,
     "generic": 2
   },
   "entries": 3259,
-  "profiles": 115,
+  "profiles": 119,
   "matched": 3257,
   "stTrees": 68,
   "wchRegisters": 13,
@@ -67,20 +67,20 @@
       "generic": 0
     },
     "CH32H415": {
-      "main": 0,
-      "partial": 1,
+      "main": 1,
+      "partial": 0,
       "reference": 0,
       "generic": 0
     },
     "CH32H416": {
-      "main": 0,
-      "partial": 1,
+      "main": 1,
+      "partial": 0,
       "reference": 0,
       "generic": 0
     },
     "CH32H417": {
-      "main": 0,
-      "partial": 3,
+      "main": 3,
+      "partial": 0,
       "reference": 0,
       "generic": 0
     },
@@ -145,8 +145,8 @@
       "generic": 0
     },
     "CH32V103": {
-      "main": 0,
-      "partial": 4,
+      "main": 4,
+      "partial": 0,
       "reference": 0,
       "generic": 0
     },
@@ -193,56 +193,56 @@
       "generic": 0
     },
     "CH32V407": {
-      "main": 0,
-      "partial": 3,
+      "main": 3,
+      "partial": 0,
       "reference": 0,
       "generic": 0
     },
     "CH32V467": {
-      "main": 0,
-      "partial": 3,
+      "main": 3,
+      "partial": 0,
       "reference": 0,
       "generic": 0
     },
     "CH32X033": {
-      "main": 0,
-      "partial": 1,
+      "main": 1,
+      "partial": 0,
       "reference": 0,
       "generic": 0
     },
     "CH32X034": {
-      "main": 0,
-      "partial": 2,
+      "main": 2,
+      "partial": 0,
       "reference": 0,
       "generic": 0
     },
     "CH32X035": {
-      "main": 0,
-      "partial": 6,
+      "main": 6,
+      "partial": 0,
       "reference": 0,
       "generic": 0
     },
     "CH32X305": {
-      "main": 0,
-      "partial": 1,
+      "main": 1,
+      "partial": 0,
       "reference": 0,
       "generic": 0
     },
     "CH32X315": {
-      "main": 0,
-      "partial": 3,
+      "main": 3,
+      "partial": 0,
       "reference": 0,
       "generic": 0
     },
     "CH564": {
-      "main": 0,
-      "partial": 3,
+      "main": 3,
+      "partial": 0,
       "reference": 0,
       "generic": 0
     },
     "CH569": {
-      "main": 0,
-      "partial": 3,
+      "main": 3,
+      "partial": 0,
       "reference": 0,
       "generic": 0
     },
@@ -295,8 +295,8 @@
       "generic": 0
     },
     "CH643": {
-      "main": 0,
-      "partial": 4,
+      "main": 4,
+      "partial": 0,
       "reference": 0,
       "generic": 0
     },
@@ -349,21 +349,21 @@
       "generic": 0
     },
     "STM32WB0": {
-      "main": 0,
-      "partial": 13,
+      "main": 13,
+      "partial": 0,
       "reference": 0,
       "generic": 0
     },
     "STM32MP1": {
-      "main": 0,
+      "main": 89,
       "partial": 0,
-      "reference": 89,
+      "reference": 0,
       "generic": 0
     },
     "STM32MP2": {
-      "main": 0,
+      "main": 153,
       "partial": 0,
-      "reference": 153,
+      "reference": 0,
       "generic": 0
     },
     "STM32C0": {
@@ -391,8 +391,8 @@
       "generic": 0
     },
     "STM32N6": {
-      "main": 0,
-      "partial": 32,
+      "main": 32,
+      "partial": 0,
       "reference": 0,
       "generic": 0
     },
@@ -421,14 +421,14 @@
       "generic": 0
     },
     "STM32WL3": {
-      "main": 0,
-      "partial": 26,
+      "main": 26,
+      "partial": 0,
       "reference": 0,
       "generic": 0
     },
     "STM32WL4": {
-      "main": 0,
-      "partial": 16,
+      "main": 16,
+      "partial": 0,
       "reference": 0,
       "generic": 0
     },

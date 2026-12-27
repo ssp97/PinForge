@@ -1,6 +1,6 @@
 <template>
   <div class="anchor" :class="{ selected: highlighted, invalid: result.status === 'error' }" :title="result.reason || undefined">
-    <div class="caption" :style="{ top: (isMux ? -half - 24 : -36) + 'px' }">
+    <div class="caption" :style="{ top: (isMux || isAdd ? -half - 24 : -36) + 'px' }">
       <button class="name" @click="emit('select')">{{ n.label }}{{ showUnit ? ' (' + unit + ')' : '' }}</button>
       <button v-if="n.solve" class="mini-lock" :class="{ locked }" :title="(locked ? '解锁 ' : '锁定 ') + n.label" @click="emit('lock')">
         <Lock :size="10" />
@@ -19,6 +19,13 @@
       </template>
     </template>
 
+    <template v-else-if="isAdd">
+      <svg class="add" width="38" :height="2 * half + 2" :style="{ top: -half-1 + 'px' }">
+        <rect x="1" y="1" width="36" :height="2*half" rx="8" />
+        <text x="19" :y="half+1" text-anchor="middle" dominant-baseline="middle">Σ</text>
+      </svg>
+    </template>
+
     <template v-else-if="n.kind === 'osc'">
       <div v-if="n.field" class="n-box-row">
         <input v-if="n.tune" class="cmx-input mono" type="number" step="any" :aria-label="n.label + ' ' + unit"
@@ -31,7 +38,10 @@
     </template>
 
     <template v-else>
-      <select v-if="adjustable" class="cmx-select mono" :value="n.value" :aria-label="n.label"
+      <input v-if="numeric" class="cmx-select mono" type="number" :min="n.value_min" :max="n.value_max"
+        :step="n.value_step || 1" :value="numericValue" :aria-label="n.label"
+        :disabled="locked || n.bypassed" @change="changeNumber" />
+      <select v-else-if="adjustable" class="cmx-select mono" :value="n.value" :aria-label="n.label"
         :disabled="locked || n.bypassed" @change="changeSelector">
         <option v-if="n.bypassed" :value="n.value">直通</option>
         <option v-else v-for="(v,i) in n.values" :key="i" :value="v" :disabled="!n.allowed.includes(v)">
@@ -61,19 +71,29 @@ const n = computed(() => props.control);
 const locked = computed(() => props.cfg.locked_nodes.includes(n.value.lock));
 const invalid = computed(() => props.result.status === "error");
 const isMux = computed(() => n.value.kind === "mux");
+const isAdd = computed(() => n.value.kind === "add");
 const half = computed(() => 24 + (n.value.inputs.length-1)*21);
 const offset = (i: number) => (i - (n.value.inputs.length-1)/2)*42;
-const showUnit = computed(() => !isMux.value && (n.value.kind !== "osc" || !!n.value.field));
+const showUnit = computed(() => !isMux.value && !isAdd.value && (n.value.kind !== "osc" || !!n.value.field));
 const unit = computed(() => n.value.unit === 1000 ? "kHz" : "MHz");
 const display = computed(() => +(props.result.freq_mhz * 1e6 / n.value.unit).toFixed(6));
 const tuned = computed(() => props.cfg[n.value.tune as keyof ClockConfig] ?? n.value.hz/n.value.unit);
-const adjustable = computed(() => !!n.value.field && !isMux.value && n.value.kind !== "osc");
+const numeric = computed(() => !!n.value.field && (n.value.values?.length ?? 0) === 0 &&
+  !isMux.value && !isAdd.value && n.value.kind !== "osc" && Number(n.value.value_max) > 0);
+const numericValue = computed(() => typeof n.value.value === "number" ? n.value.value : Number(n.value.value) || n.value.value_min || 0);
+const adjustable = computed(() => !!n.value.field && !isMux.value && !isAdd.value && n.value.kind !== "osc");
 const prefix = computed(() => n.value.kind === "mul" ? "×" : n.value.kind === "div" ? "/" : "");
 function changeSelector(e: Event) {
   const input = e.target as HTMLSelectElement;
   const value = n.value.values[input.selectedIndex];
   input.value = String(n.value.value);
   emit("edit", n.value.field, value);
+}
+function changeNumber(e: Event) {
+  const input = e.target as HTMLInputElement;
+  const value = input.valueAsNumber;
+  input.value = String(numericValue.value);
+  if (Number.isFinite(value)) emit("edit", n.value.field, value);
 }
 function tune(e: Event) {
   const input = e.target as HTMLInputElement;
@@ -98,9 +118,10 @@ function target(e: Event) {
 .selected .name { color:#1d4ed8; }
 .invalid .name { color:#dc2626; }
 .mini-lock { height:17px; width:16px; display:grid; place-items:center; }
-.mux { position:absolute; left:-19px; }
-polygon { fill:#e2e8f0; stroke:#64748b; stroke-width:1.3; }
-.selected polygon { stroke:#1d4ed8; }
+.mux, .add { position:absolute; left:-19px; }
+polygon, rect { fill:#e2e8f0; stroke:#64748b; stroke-width:1.3; }
+.selected polygon, .selected rect { stroke:#1d4ed8; }
+.add text { fill:#475569; font-size:13px; font-weight:700; }
 .mux-dot { left:-6px; }
 .mux-tag { right:31px; background:white; }
 .n-box-row, .cmx-fixed-blue { left:-56px; top:-13px; width:112px; }

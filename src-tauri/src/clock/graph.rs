@@ -17,6 +17,7 @@ enum Kind {
     Mux,
     Div,
     Mul,
+    Add,
     Timer,
     Output,
     Gate,
@@ -48,6 +49,20 @@ struct Node {
     max: f64,
     #[serde(default)]
     ranges: Vec<[f64; 2]>,
+    #[serde(default)]
+    value_min: f64,
+    #[serde(default)]
+    value_max: f64,
+    #[serde(default)]
+    value_step: f64,
+    #[serde(default)]
+    scale: f64,
+    #[serde(default)]
+    offset: f64,
+    #[serde(default)]
+    fit: bool,
+    #[serde(default)]
+    fit_fine: bool,
     #[serde(default)]
     tune: String,
     #[serde(default)]
@@ -198,11 +213,18 @@ fn compile(all: Value, layouts: Value) -> Result<Vec<ClockGraph>, String> {
                     1e6
                 };
             }
+            if n.scale == 0.0 {
+                n.scale = 1.0;
+            }
+            if n.value_step == 0.0 {
+                n.value_step = 1.0;
+            }
             n.parents = n
                 .inputs
                 .iter()
                 .map(|s| nodes.iter().position(|p| &p.id == s).unwrap())
                 .collect();
+            let numeric = n.numeric_control();
             let valid = match n.kind {
                 Kind::Osc => n.inputs.is_empty() && n.hz > 0.0,
                 Kind::Mux => {
@@ -212,21 +234,48 @@ fn compile(all: Value, layouts: Value) -> Result<Vec<ClockGraph>, String> {
                     n.values = n.keys.iter().map(|s| json!(s)).collect();
                     !n.inputs.is_empty() && n.inputs.len() == n.keys.len()
                 }
+                Kind::Mul | Kind::Div if numeric => {
+                    n.parents.len() == 1
+                        && n.value_min.is_finite()
+                        && n.value_max.is_finite()
+                        && n.value_min >= 0.0
+                        && n.value_max >= n.value_min
+                        && n.value_step.is_finite()
+                        && n.value_step > 0.0
+                        && n.scale.is_finite()
+                        && n.scale > 0.0
+                        && n.offset.is_finite()
+                        && n.numeric_factor_valid()
+                }
                 Kind::Mul | Kind::Div => {
                     n.parents.len() == 1
                         && !n.values.is_empty()
                         && n.values.iter().all(|v| v.as_f64().is_some_and(|f| f > 0.0))
+                }
+                Kind::Add => {
+                    n.parents.len() >= 2 && n.field.is_empty() && n.values.is_empty()
                 }
                 _ => n.parents.len() == 1,
             };
             if matches!(n.kind, Kind::Osc | Kind::Gate) && !n.field.is_empty() {
                 n.values = vec![json!(false), json!(true)];
             }
+            let unique_field = n.field.is_empty() || fields.insert(n.field.clone());
+            let default_ok = if n.field.is_empty() {
+                true
+            } else if numeric {
+                defaults
+                    .get(&n.field)
+                    .and_then(Value::as_f64)
+                    .is_some_and(|v| n.numeric_value_ok(v))
+            } else {
+                n.values.contains(&defaults[&n.field])
+            };
             if !valid
                 || n.fallback.as_ref().is_some_and(|k| !n.keys.contains(k))
                 || n.values.len() > 1 && n.field.is_empty()
-                || !n.field.is_empty()
-                    && (!fields.insert(n.field.clone()) || !n.values.contains(&defaults[&n.field]))
+                || !unique_field
+                || !default_ok
                 || !n.tune.is_empty() && !defaults[&n.tune].is_number()
                 || !n.bypass.is_empty()
                     && (n.kind != Kind::Div || !nodes[n.parents[0]].inputs.contains(&n.bypass))
@@ -349,7 +398,57 @@ struct Sample {
 }
 
 impl Node {
-    fn sample(&self, index: usize, hz: f64, prev: &[Sample], nodes: &[Node]) -> Sample {
+    fn numeric_control(&self) -> bool {
+        !self.field.is_empty()
+            && self.values.is_empty()
+            && matches!(self.kind, Kind::Mul | Kind::Div)
+            && self.value_max > 0.0
+    }
+
+    fn effective_factor(&self, raw: f64) -> f64 {
+        raw * (if self.scale == 0.0 { 1.0 } else { self.scale }) + self.offset
+    }
+
+    fn numeric_value_ok(&self, raw: f64) -> bool {
+        if !raw.is_finite()
+            || raw < self.value_min - 1e-9
+            || raw > self.value_max + 1e-9
+        {
+            return false;
+        }
+        let steps = (raw - self.value_min) / self.value_step;
+        (steps - steps.round()).abs() <= 1e-6
+    }
+
+    fn numeric_factor_valid(&self) -> bool {
+        let low = self.effective_factor(self.value_min);
+        let high = self.effective_factor(self.value_max);
+        if low > high {
+            return false;
+        }
+        match self.kind {
+            Kind::Div => low > 0.0,
+            Kind::Mul => low >= 0.0,
+            _ => true,
+        }
+    }
+
+    fn numeric_value_json(&self, raw: f64) -> Value {
+        if raw.fract().abs() < 1e-9 && raw >= 0.0 && raw <= u64::MAX as f64 {
+            json!(raw.round() as u64)
+        } else {
+            json!(raw)
+        }
+    }
+
+    fn sample_with(
+        &self,
+        index: usize,
+        raw: Option<f64>,
+        hz: f64,
+        prev: &[Sample],
+        nodes: &[Node],
+    ) -> Sample {
         let parent = self
             .parents
             .get(if self.kind == Kind::Mux { index } else { 0 })
@@ -358,13 +457,17 @@ impl Node {
         let bypass =
             !self.bypass.is_empty() && input.parent.is_some_and(|i| nodes[i].id == self.bypass);
         let value = self.values.get(index);
-        let factor = value.and_then(Value::as_f64).unwrap_or(1.0);
+        let factor = raw
+            .map(|r| self.effective_factor(r))
+            .or_else(|| value.and_then(Value::as_f64))
+            .unwrap_or(1.0);
         let out = match self.kind {
             Kind::Osc if value.and_then(Value::as_bool) == Some(false) => 0.0,
             Kind::Osc => hz,
             Kind::Gate if value.and_then(Value::as_bool) == Some(false) => 0.0,
             Kind::Mul => input.hz * factor,
             Kind::Div if !bypass => input.hz / factor,
+            Kind::Add => self.parents.iter().map(|&p| prev[p].hz).sum(),
             Kind::Timer if input.factor > 1.0 => input.hz * 2.0,
             _ => input.hz,
         };
@@ -374,6 +477,10 @@ impl Node {
             factor,
             bypass,
         }
+    }
+
+    fn sample(&self, index: usize, hz: f64, prev: &[Sample], nodes: &[Node]) -> Sample {
+        self.sample_with(index, None, hz, prev, nodes)
     }
 
     fn valid(&self, s: Sample) -> bool {
@@ -459,13 +566,23 @@ impl ClockGraph {
         self.nodes.iter().position(|n| n.id == id)
     }
 
-    fn path(&self, samples: &[Sample], mut i: usize) -> Vec<String> {
+    fn path(&self, samples: &[Sample], i: usize) -> Vec<String> {
         let mut path = Vec::new();
-        while let Some(parent) = samples[i].parent {
-            path.push(self.nodes[parent].id.clone());
-            i = parent;
-        }
+        self.push_path(samples, i, &mut path);
         path
+    }
+
+    fn push_path(&self, samples: &[Sample], i: usize, path: &mut Vec<String>) {
+        let node = &self.nodes[i];
+        if node.kind == Kind::Add {
+            for &parent in &node.parents {
+                path.push(self.nodes[parent].id.clone());
+                self.push_path(samples, parent, path);
+            }
+        } else if let Some(parent) = samples[i].parent {
+            path.push(self.nodes[parent].id.clone());
+            self.push_path(samples, parent, path);
+        }
     }
 
     fn usb_ok(&self, samples: &[Sample], i: usize) -> bool {
@@ -486,10 +603,17 @@ impl ClockGraph {
         if c.locked_nodes.contains(&changed.lock) {
             return Err(format!("{} 已锁定", changed.label));
         }
+        let mut value = value;
         if changed.tune == field {
             if !value.as_f64().is_some_and(|v| v.is_finite() && v > 0.0) {
                 return Err("晶振频率必须大于零".into());
             }
+        } else if changed.numeric_control() {
+            let raw = value
+                .as_f64()
+                .filter(|v| changed.numeric_value_ok(*v))
+                .ok_or("不支持该时钟参数")?;
+            value = changed.numeric_value_json(raw);
         } else if !changed.values.contains(&value) {
             return Err("不支持该时钟参数".into());
         }
@@ -523,13 +647,21 @@ impl ClockGraph {
         }
         let mut samples = vec![];
         for n in &self.nodes {
-            let idx = n
-                .values
-                .iter()
-                .position(|v| *v == data[&n.field])
-                .unwrap_or(0);
+            let raw = if n.numeric_control() {
+                data[&n.field].as_f64()
+            } else {
+                None
+            };
+            let idx = if raw.is_some() {
+                0
+            } else {
+                n.values
+                    .iter()
+                    .position(|v| *v == data[&n.field])
+                    .unwrap_or(0)
+            };
             let hz = n.oscillator_hz(&data);
-            let mut sample = n.sample(idx, hz, &samples, &self.nodes);
+            let mut sample = n.sample_with(idx, raw, hz, &samples, &self.nodes);
             if changed.kind == Kind::Osc && data[field] == false && sample.hz == 0.0 {
                 if let Some(fallback) = &n.fallback {
                     if c.locked_nodes.contains(&n.lock) {
@@ -588,15 +720,32 @@ impl ClockGraph {
         for (i, n) in self.nodes.iter().enumerate() {
             let mut errors = vec![];
             let field = &data[&n.field];
-            let index = n.values.iter().position(|v| v == field);
-            if !n.field.is_empty() && index.is_none() {
+            let numeric = n.numeric_control();
+            let index = if numeric {
+                None
+            } else {
+                n.values.iter().position(|v| v == field)
+            };
+            let raw = if numeric {
+                let parsed = field.as_f64();
+                if !parsed.is_some_and(|v| n.numeric_value_ok(v)) {
+                    errors.push(format!(
+                        "{} 的参数 {} 无效，请自动求解或重置",
+                        n.label, field
+                    ));
+                }
+                Some(parsed.filter(|v| n.numeric_value_ok(*v)).unwrap_or(n.value_min))
+            } else {
+                None
+            };
+            if !n.field.is_empty() && !numeric && index.is_none() {
                 errors.push(format!(
                     "{} 的参数 {} 无效，请自动求解或重置",
                     n.label, field
                 ));
             }
             let hz = n.oscillator_hz(&data);
-            let s = n.sample(index.unwrap_or(0), hz, &samples, &self.nodes);
+            let s = n.sample_with(index.unwrap_or(0), raw, hz, &samples, &self.nodes);
             let mut allowed = vec![];
             for (j, v) in n.values.iter().enumerate() {
                 let candidate = n.sample(j, hz, &samples, &self.nodes);
