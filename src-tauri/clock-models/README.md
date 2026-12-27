@@ -1,6 +1,32 @@
 # 新增时钟模型
 
-在 [models.json](models.json) 中按主控型号注册模型。Rust 编译时嵌入这份文件，首次读取器件库时解析继承关系并生成按依赖排序的节点表。[layouts.json](layouts.json) 单独保存画布和走线。修改后需要重新构建 Rust 后端。
+Rust 编译时嵌入 [手工模型](models.json)、[批量生成的模型](generated.json) 和[画布布局](layouts.json)。首次读取器件库时解析继承关系并按依赖排序。开发板按内部主控匹配。手工模型优先，批量模型按完整料号查找，未匹配的型号保留通用试算或缺少资料提示。
+
+## 批量更新
+
+在仓库根目录运行以下命令。常规构建直接读取已提交的 JSON。重新导入需要器件库脚本使用的本地上游目录。
+
+| 命令 | 用途 |
+|---|---|
+| `npm run db:build` | 重建器件索引、数据分片和时钟模型 |
+| `npm run clock:build` | 只更新时钟模型和[覆盖报告](coverage.json) |
+| `npm run clock:check` | 从本地输入重新计算并比对已提交的输出，数据有差异时返回失败 |
+| `npm run clock:check -- --draft=review.json --svd=svd` | 额外保存候选字段、器件匹配、板级观测值和寄存器枚举。草稿文件须为新文件 |
+
+[输入解析器](../../scripts/clock-input.mjs) 读取 [ST MCU XML 与板级 IOC](https://github.com/STMicroelectronics/STM32_open_pin_data) 和 [WCH 芯片、封装与 RCC 枚举](https://github.com/ch32-rs/ch32-data)。`--svd` 可选，仅提取 CMSIS-SVD 明确列出的字段供核对，不展开继承、数组和寄存器簇。板级检查按系列选取实际输出字段，例如 L4 的 PLLR、H7 的 DIVP1，与选用 PLL 的 SYSCLK 记录比对。
+
+更新 [HAL 约束](st-hal.json) 时，传入 `--hal=目录`，目录中的文件名用 `stm32f4xx_hal_rcc.h` 或 `f4.h`。更新 [WCH SDK 参数](wch-sdk.json) 时，传入 `--sdk=目录`，每个仓库放一份同名的系统初始化源码和来源地址，例如 `ch32v307.c` 与 `ch32v307.url`。两份 JSON 都记录了来源。传入目录时会重建对应快照，请准备完整输入。
+
+在 [系列规则](../../scripts/clock-profiles.mjs) 中选择已核对的时钟连接、频率范围、分频值和布局。相同结构与参数会共用一个模型。新增分支后执行构建与检查，核对报告的 `missing`、`boards.review` 和对应系列条目数。请勿直接编辑 `generated.json`。
+
+## 覆盖范围
+
+- **主时钟树** 支持所列晶振、主 PLL、系统和总线分频的计算与求解。只展示已建模的外设路径，未包含所有独立 PLL、分数模式、供电档位与 Flash 等待周期。
+- **部分路径** 只开放部分已知时钟源和设置，例如 CH32H4 的常规工作点、CH32X035 的内部时钟分频、STM32N6 的 IC1 路径。
+- **参考路径** 展示 STM32MP1/MP2 开发板实例中的 MPU 或 PLL1 输出，保留来源文件名，关闭编辑和求解。实例频率与具体料号最高主频独立。
+- **通用试算** 仅用于估算。CH645F、CH645W 可从 [WCH 产品页](https://www.wch.cn/products/CH645.html) 核对主频上限，具体分频规则仍待核对。
+
+器件库管理页的时钟筛选项显示当前厂商、分类及搜索条件下的条目数。报告按器件和开发板条目计数，包含手工维护的器件和核心板。
 
 ## 器件匹配与复用
 

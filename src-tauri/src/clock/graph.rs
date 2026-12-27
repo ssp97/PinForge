@@ -66,9 +66,20 @@ struct Node {
     parents: Vec<usize>,
 }
 
+#[derive(Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum Scope {
+    #[default]
+    Main,
+    Partial,
+    Reference,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Profile {
+    #[serde(default)]
+    scope: Scope,
     reference: String,
     #[serde(default)]
     layout: String,
@@ -256,21 +267,64 @@ fn compile(all: Value, layouts: Value) -> Result<Vec<ClockGraph>, String> {
     Ok(graphs)
 }
 
-fn lookup(part: &str, mcu: Option<&str>) -> Option<&'static ClockGraph> {
-    static LIBRARY: OnceLock<Vec<ClockGraph>> = OnceLock::new();
-    let all = LIBRARY.get_or_init(|| {
-        compile(
-            serde_json::from_str(include_str!("../../clock-models/models.json")).unwrap(),
+struct Registry {
+    profiles: Vec<ClockGraph>,
+    exact: BTreeMap<String, usize>,
+    prefixes: Vec<(String, usize)>,
+}
+
+fn registry() -> &'static Registry {
+    static LIBRARY: OnceLock<Registry> = OnceLock::new();
+    LIBRARY.get_or_init(|| {
+        let mut all: Value =
+            serde_json::from_str(include_str!("../../clock-models/models.json")).unwrap();
+        let mut imported: Value =
+            serde_json::from_str(include_str!("../../clock-models/generated.json")).unwrap();
+        for (id, raw) in imported["profiles"].as_object_mut().unwrap() {
+            assert!(all.get(id).is_none(), "duplicate profile {id}");
+            raw["prefixes"] = json!([]);
+            all[id] = raw.take();
+        }
+        let profiles = compile(
+            all,
             serde_json::from_str(include_str!("../../clock-models/layouts.json")).unwrap(),
         )
-        .expect("invalid embedded clock profiles")
-    });
+        .expect("invalid embedded clock profiles");
+        let ids: BTreeMap<_, _> = profiles
+            .iter()
+            .enumerate()
+            .map(|(i, g)| (g.id.as_str(), i))
+            .collect();
+        let exact = imported["parts"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(part, id)| (part.clone(), ids[id.as_str().unwrap()]))
+            .collect();
+        let mut prefixes: Vec<_> = profiles
+            .iter()
+            .enumerate()
+            .flat_map(|(i, g)| g.profile.prefixes.iter().map(move |p| (p.clone(), i)))
+            .collect();
+        prefixes.sort_by_key(|(p, _)| std::cmp::Reverse(p.len()));
+        Registry {
+            profiles,
+            exact,
+            prefixes,
+        }
+    })
+}
+
+fn lookup(part: &str, mcu: Option<&str>) -> Option<&'static ClockGraph> {
+    let index = registry();
     let chip = mcu.unwrap_or(part);
-    all.iter()
-        .flat_map(|g| g.profile.prefixes.iter().map(move |p| (p, g)))
-        .filter(|(p, _)| chip.starts_with(p.as_str()))
-        .max_by_key(|(p, _)| p.len())
-        .map(|(_, g)| g)
+    let id = index
+        .prefixes
+        .iter()
+        .find(|(p, _)| chip.starts_with(p))
+        .map(|(_, i)| i)
+        .or_else(|| index.exact.get(chip))?;
+    Some(&index.profiles[*id])
 }
 
 pub fn for_device(d: &DeviceDefinition) -> Option<&'static ClockGraph> {
@@ -278,10 +332,11 @@ pub fn for_device(d: &DeviceDefinition) -> Option<&'static ClockGraph> {
 }
 
 pub fn model(part: &str, mcu: Option<&str>) -> ClockModel {
-    if lookup(part, mcu).is_some() {
-        ClockModel::Graph
-    } else {
-        ClockModel::Generic
+    match lookup(part, mcu).map(|g| &g.profile.scope) {
+        Some(Scope::Main) => ClockModel::Graph,
+        Some(Scope::Partial) => ClockModel::PartialGraph,
+        Some(Scope::Reference) => ClockModel::Reference,
+        None => ClockModel::Generic,
     }
 }
 
@@ -519,7 +574,7 @@ impl ClockGraph {
     }
 
     pub fn evaluate(&self, d: &DeviceDefinition, p: &ProjectFile) -> ClockEvaluation {
-        let spec = d.clock_spec.as_ref().unwrap();
+        let spec = d.clock_spec.as_ref();
         let c = &p.clock_config;
         let data = self.data(c);
         let mut samples = Vec::new();
@@ -570,7 +625,7 @@ impl ClockGraph {
             if usb_wrong && usb {
                 errors.push("USB 需要指定的时钟源和 48 MHz 输出".into());
             }
-            let conflicts = n.conflicts(spec, p);
+            let conflicts = spec.map(|s| n.conflicts(s, p)).unwrap_or_default();
             for pin in &conflicts {
                 let msg = format!("{} 晶振引脚 {pin} 已被占用", n.id);
                 if n.pins == "OSC_HSE" {
@@ -613,13 +668,34 @@ impl ClockGraph {
             view["value"] = field.clone();
             view["allowed"] = json!(allowed);
             view["bypassed"] = json!(s.bypass);
-            view["pin_ids"] = json!(n.pins(spec));
+            view["pin_ids"] = json!(spec.map(|s| n.pins(s)).unwrap_or_default());
             controls.push(view);
+        }
+        if usb && usb_id.is_none() && self.profile.scope != Scope::Reference {
+            let mut msg = issue(
+                &self.profile.system,
+                "该路径未验证 USB 时钟，请核对器件手册",
+                None,
+            );
+            msg.severity = "warning".into();
+            issues.push(msg);
         }
         for id in c.targets_hz.keys() {
             if self.index(id).is_none() {
                 issues.push(issue(id, "该型号没有此目标时钟", None));
             }
+        }
+        if self.profile.prefixes.is_empty()
+            && !c.extra.contains_key("profile")
+            && self.profile.scope != Scope::Reference
+        {
+            let mut migration = issue(
+                &self.profile.system,
+                "旧工程沿用原有字段，新增参数使用模型默认值，请核对或重新求解",
+                None,
+            );
+            migration.severity = "warning".into();
+            issues.push(migration);
         }
         if !c.extra.contains_key("profile")
             && self.profile.legacy_fixed.iter().any(|(k, v)| data[k] != *v)
@@ -630,7 +706,7 @@ impl ClockGraph {
                 None,
             ));
         }
-        let graph = json!({"id":self.id,"reference":self.profile.reference,"system":self.profile.system,
+        let graph = json!({"id":self.id,"scope":self.profile.scope,"reference":self.profile.reference,"system":self.profile.system,
           "usb":self.profile.usb,"layout":self.layout,"controls":controls,"reset":self.reset});
         ClockEvaluation {
             coverage: d.coverage.clock_tree.clone(),

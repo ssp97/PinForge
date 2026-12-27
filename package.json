@@ -8,6 +8,8 @@
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
+    "clock:build": "node scripts/build-clocks.mjs",
+    "clock:check": "node scripts/build-clocks.mjs --check",
     "db:build": "node scripts/update-catalog.mjs",
     "db:update": "node scripts/update-catalog.mjs --pull",
     "db:check-updates": "node scripts/check-upstreams.mjs --remote"

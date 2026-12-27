@@ -412,7 +412,7 @@
                 <span class="badge" :class="'badge-' + selectedDevice.coverage.package">封装: {{ COVERAGE_LABEL[selectedDevice.coverage.package] }}</span>
                 <span class="badge" :class="'badge-' + selectedDevice.coverage.pins">引脚: {{ COVERAGE_LABEL[selectedDevice.coverage.pins] }}</span>
                 <span class="badge" :class="'badge-' + selectedDevice.coverage.conflict_rules">冲突: {{ COVERAGE_LABEL[selectedDevice.coverage.conflict_rules] }}</span>
-                <span class="badge" :class="'badge-' + (selectedDevice.coverage.clock_model === 'generic' && selectedDevice.coverage.clock_tree === 'full' ? 'partial' : selectedDevice.coverage.clock_tree)">时钟: {{ clockCoverageLabel(selectedDevice.coverage) }}</span>
+                <span class="badge" :class="'badge-' + (selectedDevice.coverage.clock_model !== 'graph' && selectedDevice.coverage.clock_tree === 'full' ? 'partial' : selectedDevice.coverage.clock_tree)">时钟: {{ clockCoverageLabel(selectedDevice.coverage) }}</span>
               </div>
             </div>
 

@@ -87,6 +87,8 @@ export function pinCategoryColor(category: string): string {
 }
 
 export function clockCoverageLabel(coverage: DeviceCoverage) {
+  if (coverage.clock_model === "reference") return "参考路径";
+  if (coverage.clock_model === "partial_graph") return "部分路径";
   if (coverage.clock_tree !== "full") return COVERAGE_LABEL[coverage.clock_tree];
   return coverage.clock_model === "graph" ? "主时钟树" : "通用试算";
 }

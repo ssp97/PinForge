@@ -27,6 +27,8 @@ pub enum ClockModel {
     Generic,
     #[serde(alias = "wch_ble")]
     Graph,
+    PartialGraph,
+    Reference,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -1,0 +1,399 @@
+{
+  "f2": {
+    "source": "https://github.com/STMicroelectronics/stm32f2xx-hal-driver/blob/master/Inc/stm32f2xx_hal_rcc.h",
+    "limits": {
+      "N": [
+        [
+          192,
+          432
+        ]
+      ],
+      "Q": [
+        [
+          2,
+          15
+        ]
+      ]
+    },
+    "r": []
+  },
+  "f4": {
+    "source": "https://github.com/STMicroelectronics/stm32f4xx-hal-driver/blob/master/Inc/stm32f4xx_hal_rcc.h",
+    "limits": {
+      "M": [
+        [
+          2,
+          63
+        ]
+      ],
+      "Q": [
+        [
+          2,
+          15
+        ]
+      ]
+    },
+    "r": []
+  },
+  "f7": {
+    "source": "https://github.com/STMicroelectronics/stm32f7xx-hal-driver/blob/master/Inc/stm32f7xx_hal_rcc.h",
+    "limits": {
+      "M": [
+        [
+          2,
+          63
+        ]
+      ],
+      "N": [
+        [
+          50,
+          432
+        ]
+      ],
+      "Q": [
+        [
+          2,
+          15
+        ]
+      ]
+    },
+    "r": []
+  },
+  "g0": {
+    "source": "https://github.com/STMicroelectronics/stm32g0xx-hal-driver/blob/master/Inc/stm32g0xx_hal_rcc.h",
+    "limits": {
+      "N": [
+        [
+          8,
+          86
+        ]
+      ]
+    },
+    "r": [
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+    ]
+  },
+  "g4": {
+    "source": "https://github.com/STMicroelectronics/stm32g4xx-hal-driver/blob/master/Inc/stm32g4xx_hal_rcc.h",
+    "limits": {
+      "M": [
+        [
+          1,
+          16
+        ]
+      ],
+      "N": [
+        [
+          8,
+          127
+        ]
+      ]
+    },
+    "r": [
+      2,
+      4,
+      6,
+      8
+    ]
+  },
+  "h5": {
+    "source": "https://github.com/STMicroelectronics/stm32h5xx-hal-driver/blob/master/Inc/stm32h5xx_hal_rcc.h",
+    "limits": {
+      "M": [
+        [
+          1,
+          63
+        ]
+      ],
+      "N": [
+        [
+          4,
+          512
+        ]
+      ],
+      "P": [
+        [
+          2,
+          128
+        ]
+      ],
+      "Q": [
+        [
+          1,
+          128
+        ]
+      ],
+      "R": [
+        [
+          1,
+          128
+        ]
+      ]
+    },
+    "r": []
+  },
+  "h7": {
+    "source": "https://github.com/STMicroelectronics/stm32h7xx-hal-driver/blob/master/Inc/stm32h7xx_hal_rcc.h",
+    "limits": {
+      "M": [
+        [
+          1,
+          63
+        ]
+      ],
+      "N": [
+        [
+          4,
+          512
+        ],
+        [
+          8,
+          420
+        ]
+      ],
+      "P": [
+        [
+          1,
+          128
+        ]
+      ],
+      "Q": [
+        [
+          1,
+          128
+        ]
+      ],
+      "R": [
+        [
+          1,
+          128
+        ]
+      ]
+    },
+    "r": []
+  },
+  "h7rs": {
+    "source": "https://github.com/STMicroelectronics/stm32h7rsxx-hal-driver/blob/master/Inc/stm32h7rsxx_hal_rcc.h",
+    "limits": {
+      "M": [
+        [
+          1,
+          63
+        ]
+      ],
+      "N": [
+        [
+          8,
+          420
+        ]
+      ],
+      "P": [
+        [
+          1,
+          128
+        ]
+      ],
+      "Q": [
+        [
+          1,
+          128
+        ]
+      ],
+      "R": [
+        [
+          1,
+          128
+        ]
+      ]
+    },
+    "r": []
+  },
+  "l4": {
+    "source": "https://github.com/STMicroelectronics/stm32l4xx-hal-driver/blob/master/Inc/stm32l4xx_hal_rcc.h",
+    "limits": {
+      "M": [
+        [
+          1,
+          16
+        ],
+        [
+          1,
+          8
+        ]
+      ],
+      "N": [
+        [
+          8,
+          86
+        ]
+      ]
+    },
+    "r": [
+      2,
+      4,
+      6,
+      8
+    ]
+  },
+  "l5": {
+    "source": "https://github.com/STMicroelectronics/stm32l5xx-hal-driver/blob/master/Inc/stm32l5xx_hal_rcc.h",
+    "limits": {
+      "M": [
+        [
+          1,
+          16
+        ]
+      ],
+      "N": [
+        [
+          8,
+          86
+        ]
+      ]
+    },
+    "r": [
+      2,
+      4,
+      6,
+      8
+    ]
+  },
+  "u0": {
+    "source": "https://github.com/STMicroelectronics/stm32u0xx-hal-driver/blob/master/Inc/stm32u0xx_hal_rcc.h",
+    "limits": {
+      "N": [
+        [
+          4,
+          127
+        ]
+      ]
+    },
+    "r": [
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+    ]
+  },
+  "u5": {
+    "source": "https://github.com/STMicroelectronics/stm32u5xx-hal-driver/blob/master/Inc/stm32u5xx_hal_rcc.h",
+    "limits": {
+      "M": [
+        [
+          1,
+          16
+        ]
+      ],
+      "N": [
+        [
+          4,
+          512
+        ]
+      ],
+      "P": [
+        [
+          1,
+          128
+        ]
+      ],
+      "Q": [
+        [
+          1,
+          128
+        ]
+      ],
+      "R": [
+        [
+          1,
+          128
+        ]
+      ]
+    },
+    "r": []
+  },
+  "wb": {
+    "source": "https://github.com/STMicroelectronics/stm32wbxx-hal-driver/blob/master/Inc/stm32wbxx_hal_rcc.h",
+    "limits": {
+      "N": [
+        [
+          6,
+          127
+        ]
+      ]
+    },
+    "r": [
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+    ]
+  },
+  "wba": {
+    "source": "https://github.com/STMicroelectronics/stm32wbaxx-hal-driver/blob/master/Inc/stm32wbaxx_hal_rcc.h",
+    "limits": {
+      "M": [
+        [
+          1,
+          8
+        ]
+      ],
+      "N": [
+        [
+          4,
+          512
+        ]
+      ],
+      "P": [
+        [
+          1,
+          128
+        ]
+      ],
+      "Q": [
+        [
+          1,
+          128
+        ]
+      ],
+      "R": [
+        [
+          1,
+          128
+        ]
+      ]
+    },
+    "r": []
+  },
+  "wl": {
+    "source": "https://github.com/STMicroelectronics/stm32wlxx-hal-driver/blob/master/Inc/stm32wlxx_hal_rcc.h",
+    "limits": {
+      "N": [
+        [
+          6,
+          127
+        ]
+      ]
+    },
+    "r": [
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+    ]
+  }
+}

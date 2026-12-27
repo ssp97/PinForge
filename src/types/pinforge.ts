@@ -11,7 +11,7 @@ export type MatchStatus =
   | "unverified";
 
 export interface DeviceCoverage {
-  clock_model: "generic" | "graph";
+  clock_model: "generic" | "graph" | "partial_graph" | "reference";
   package: CoverageLevel;
   pins: CoverageLevel;
   conflict_rules: CoverageLevel;
@@ -398,6 +398,7 @@ export interface ClockControl {
 }
 
 export interface ClockGraph {
+  scope: "main" | "partial" | "reference";
   id: string;
   system: string;
   usb: string | null;

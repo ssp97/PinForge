@@ -3,6 +3,60 @@ use crate::catalog::resolve_device_with_variant;
 use crate::create_unsaved_project;
 
 #[test]
+fn imported_pll_and_shared_bus_targets() {
+    for (part, mhz, usb) in [
+        ("STM32F407VGT6", 120.0, true),
+        ("STM32G431CBTx", 160.0, true),
+        ("STM32L476RGTx", 80.0, true),
+        ("STM32N657X0HxQ", 800.0, false),
+        ("STM32H743VIT6", 400.0, true),
+        ("CH32V307VCT6", 96.0, true),
+        ("CH32V003F4P6", 8.0, false),
+        ("CH32X035G8U6", 12.0, false),
+    ] {
+        let g = lookup(part, None).unwrap();
+        let mut cfg = g.reset();
+        cfg.target_tolerance_pct = 0.0;
+        cfg.target_sysclk_mhz = mhz;
+        let result = g.solve(&cfg, usb, None);
+        assert_eq!(result.actual_sysclk_mhz, mhz, "{part}: {}", result.message);
+        if usb {
+            assert_eq!(result.actual_usb_mhz, Some(48.0));
+        }
+    }
+}
+
+#[test]
+fn imported_profiles_agree_on_default_frequency_and_limits() {
+    let mut checked = HashSet::new();
+    for (part, &index) in &registry().exact {
+        let g = &registry().profiles[index];
+        if !checked.insert(&g.id) {
+            continue;
+        }
+        let d = crate::database::all_summaries()
+            .iter()
+            .find(|s| s.part_number == *part)
+            .unwrap();
+        let d = resolve_device_with_variant(&d.id, None).unwrap();
+        let p = create_unsaved_project(d.id.clone(), None, vec![]).unwrap();
+        let ev = g.evaluate(&d, &p);
+        let actual = ev.nodes.iter().find(|n| n.id == g.profile.system).unwrap();
+        assert!(ev.issues.is_empty(), "{} {:?}", g.id, ev.issues);
+        assert!(
+            (actual.freq_mhz - p.clock_config.target_sysclk_mhz).abs() < 1e-6,
+            "{} {}",
+            g.id,
+            actual.freq_mhz
+        );
+        if g.profile.scope != Scope::Reference {
+            assert!(g.solve(&p.clock_config, false, None).found, "{}", g.id);
+        }
+    }
+    assert!(!checked.is_empty());
+}
+
+#[test]
 fn f103_joint_targets_usb_timer_and_locks() {
     let d = resolve_device_with_variant("stm32f103c8t6", None).unwrap();
     let g = for_device(&d).unwrap();

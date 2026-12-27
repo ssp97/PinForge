@@ -4,6 +4,7 @@ use super::*;
 // combinations are materialized. Ties favor fewer changes, then lower divisors.
 struct Search<'a> {
     graph: &'a ClockGraph,
+    order: Vec<usize>,
     choices: Vec<Vec<usize>>,
     current: Vec<Option<usize>>,
     hz: Vec<f64>,
@@ -18,21 +19,22 @@ struct Search<'a> {
 }
 
 impl Search<'_> {
-    fn visit(&mut self, i: usize, changed: usize, delta: f64) {
+    fn visit(&mut self, depth: usize, changed: usize, delta: f64) {
         if let Some((error, cost, _, _)) = &self.best {
             if delta > *error || (delta == *error && changed >= *cost) {
                 return;
             }
         }
-        if i == self.graph.nodes.len() {
+        if depth == self.order.len() {
             self.best = Some((delta, changed, self.selected.clone(), self.samples.clone()));
             return;
         }
+        let i = self.order[depth];
         let n = &self.graph.nodes[i];
         for k in 0..self.choices[i].len() {
             let j = self.choices[i][k];
             let s = n.sample(j, self.hz[i], &self.samples, &self.graph.nodes);
-            if s.bypass && k > 0 {
+            if k > 0 && (s.bypass || (s.hz == 0.0 && matches!(n.kind, Kind::Div | Kind::Mul))) {
                 break;
             }
             if n.follow_oscillator
@@ -66,12 +68,25 @@ impl Search<'_> {
             }
             self.selected[i] = j;
             let edit = !n.field.is_empty() && self.current[i] != Some(j);
-            self.visit(i + 1, changed + usize::from(edit), error);
+            self.visit(depth + 1, changed + usize::from(edit), error);
         }
     }
 }
 
 impl ClockGraph {
+    // Place each constrained branch immediately after its own ancestors.
+    // Large PLL domains must not be multiplied by unrelated RTC/APB choices.
+    fn schedule(&self, i: usize, order: &mut Vec<usize>, seen: &mut [bool]) {
+        if seen[i] {
+            return;
+        }
+        seen[i] = true;
+        for &p in &self.nodes[i].parents {
+            self.schedule(p, order, seen);
+        }
+        order.push(i);
+    }
+
     pub fn solve(
         &self,
         c: &ClockConfig,
@@ -86,12 +101,15 @@ impl ClockGraph {
             changes: vec![],
             message,
         };
+        if self.profile.scope == Scope::Reference {
+            return failed("开发板参考路径不支持参数求解。".into());
+        }
         let data = self.data(c);
         let system = self.index(&self.profile.system).unwrap();
         let usb = self.profile.usb.as_ref().and_then(|s| self.index(s));
         let need_usb = require_usb || context.is_some_and(|(_, p)| usb_used(p));
         if need_usb && usb.is_none() {
-            return failed("该封装没有 USB 时钟。".into());
+            return failed("当前模型没有可求解的 USB 时钟路径。".into());
         }
         let target = c.target_sysclk_mhz * 1e6;
         if target <= 0.0 || !target.is_finite() {
@@ -108,8 +126,23 @@ impl ClockGraph {
             }
             targets[i] = Some(hz);
         }
+        let mut order = Vec::with_capacity(count);
+        let mut seen = vec![false; count];
+        self.schedule(system, &mut order, &mut seen);
+        if let Some(i) = usb.filter(|_| need_usb) {
+            self.schedule(i, &mut order, &mut seen);
+        }
+        for (i, t) in targets.iter().enumerate() {
+            if t.is_some() {
+                self.schedule(i, &mut order, &mut seen);
+            }
+        }
+        for i in 0..count {
+            self.schedule(i, &mut order, &mut seen);
+        }
         let mut search = Search {
             graph: self,
+            order,
             choices: vec![],
             current: vec![],
             hz: vec![],
@@ -136,7 +169,11 @@ impl ClockGraph {
             choices.sort_by_key(|i| Some(*i) != current);
             if let Some((d, p)) = context {
                 if !n.pins.is_empty() {
-                    let pins = n.conflicts(d.clock_spec.as_ref().unwrap(), p);
+                    let pins = d
+                        .clock_spec
+                        .as_ref()
+                        .map(|s| n.conflicts(s, p))
+                        .unwrap_or_default();
                     if !pins.is_empty() {
                         choices.retain(|i| n.values[*i] == false);
                         blocked.extend(pins);

@@ -2,10 +2,10 @@ use crate::models::*;
 pub mod graph;
 
 pub fn default_clock_for_device(device: &DeviceDefinition) -> ClockConfig {
+    if let Some(graph) = graph::for_device(device) {
+        return graph.reset();
+    }
     if let Some(spec) = &device.clock_spec {
-        if let Some(graph) = graph::for_device(device) {
-            return graph.reset();
-        }
         let mut cfg = ClockConfig {
             hse_enabled: false,
             hse_mhz: spec.hse_default_mhz,
@@ -41,6 +41,9 @@ pub fn default_clock_for_device(device: &DeviceDefinition) -> ClockConfig {
 }
 
 pub fn evaluate_clock(device: &DeviceDefinition, project: &ProjectFile) -> ClockEvaluation {
+    if let Some(graph) = graph::for_device(device) {
+        return graph.evaluate(device, project);
+    }
     let mut issues: Vec<ValidationIssue> = Vec::new();
     let mut hse_pin_conflicts: Vec<String> = Vec::new();
     let mut affected_if_hse_disabled: Vec<String> = Vec::new();
@@ -69,10 +72,6 @@ pub fn evaluate_clock(device: &DeviceDefinition, project: &ProjectFile) -> Clock
             affected_if_hse_disabled,
         };
     };
-
-    if let Some(graph) = graph::for_device(device) {
-        return graph.evaluate(device, project);
-    }
     let cfg = &project.clock_config;
 
     // Check which peripherals in project require HSE
@@ -728,6 +727,9 @@ pub fn solve_clock(
     current: &ClockConfig,
     require_usb_48mhz: bool,
 ) -> ClockSolveResult {
+    if let Some(graph) = graph::for_device(device) {
+        return graph.solve(current, require_usb_48mhz, None);
+    }
     let Some(spec) = &device.clock_spec else {
         return ClockSolveResult {
             found: false,
@@ -738,10 +740,6 @@ pub fn solve_clock(
             message: "当前器件缺少时钟树模型，无法自动计算。".into(),
         };
     };
-
-    if let Some(graph) = graph::for_device(device) {
-        return graph.solve(current, require_usb_48mhz, None);
-    }
     let target = current.target_sysclk_mhz.min(spec.max_sysclk_mhz).max(1.0);
     let tol = current.target_tolerance_pct.max(0.1);
     let src_in = if current.pll_source == "HSE" && current.hse_enabled {

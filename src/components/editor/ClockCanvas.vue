@@ -15,7 +15,7 @@
       </svg>
       <ClockGraphNode v-for="n in graph.controls" :key="n.id" :control="n"
         :style="position(n.id)" :result="results[n.id]" :cfg="cfg"
-        :highlighted="highlighted.has(n.id)" :system="graph.system === n.id"
+        :highlighted="highlighted.has(n.id)" :system="graph.scope !== 'reference' && graph.system === n.id"
         :system-divider="n.kind === 'div' && n.inputs[0] === graph.system"
         @select="emit('select', n.id)" @target="emit('target', $event)"
         @edit="(field, value) => emit('edit', field, value)" @lock="emit('lock', n.lock)" />
@@ -65,7 +65,12 @@ const edges = computed(() => {
     const end = tx - (n.kind === "mux" ? 21 : 43);
     const y = ty + (i - (n.inputs.length-1)/2) * 42;
     const mid = Math.round((x+end)/2);
-    const via = layout.routes?.[key] ?? (sy === y ? [] : [[mid,sy],[mid,y]]);
+    const via = layout.routes?.[key]?.map(p => [...p]) ?? (sy === y ? [] : [[mid,sy],[mid,y]]);
+    // Inherited layouts can have a different number of mux inputs.
+    if (via.length >= 2) {
+      via[0][1] = sy;
+      via[via.length - 1][1] = y;
+    }
     const d = "M" + [[x,sy], ...via, [end,y]].map(point => point.join(" ")).join(" L");
     const used = results.value[n.id].upstream[0] === input && active.has(n.id);
     const state: keyof typeof colors = !used ? "off" : results.value[n.id].status === "error" ? "error"

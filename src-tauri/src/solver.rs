@@ -957,7 +957,7 @@ pub fn auto_assign_pins(
         // Reserve enabled oscillator pairs before allocating other peripherals.
         if let Some(spec) = &device.clock_spec {
             let cfg = &project.clock_config;
-            let lse = device.coverage.clock_model == ClockModel::Graph && cfg.lse_enabled;
+            let lse = matches!(device.coverage.clock_model, ClockModel::Graph | ClockModel::PartialGraph) && cfg.lse_enabled;
             for (enabled, pins, instance, signals) in [
                 (cfg.hse_enabled, &spec.hse_pins, "OSC_HSE", ["OSC_IN", "OSC_OUT"]),
                 (lse, &spec.lse_pins, "OSC_LSE", ["OSC32_IN", "OSC32_OUT"]),

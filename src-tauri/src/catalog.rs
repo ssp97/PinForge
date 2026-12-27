@@ -1207,7 +1207,7 @@ fn build_stm32f103() -> DeviceDefinition {
     }
 }
 
-/// 6. CH32X035G8U6 — WCH QFN-28 with Missing clock tree (demonstrates "时钟尚未验证"!)
+/// 6. CH32X035G8U6 — WCH QFN-28, HSI divider path imported from the RCC description
 fn build_ch32x035() -> DeviceDefinition {
     let pin_list: Vec<(&str, PinKind)> = vec![
         ("PA0", PinKind::Gpio),
@@ -1298,11 +1298,11 @@ fn build_ch32x035() -> DeviceDefinition {
             package: CoverageLevel::Full,
             pins: CoverageLevel::Full,
             conflict_rules: CoverageLevel::Full,
-            clock_tree: CoverageLevel::Missing,
+            clock_tree: CoverageLevel::Partial,
         },
-        data_source: "WCH CH32X035 Datasheet v1.4 (时钟树模型待补充)".into(),
-        summary: "内置 USB-PD 与宽压 5V 供电的紧凑型 RISC-V MCU；当前器件库缺少时钟树模型，可进行引脚规划。".into(),
-        restrictions: vec!["时钟树数据尚未收录，需手动核对内部 48MHz RC 精度".into()],
+        data_source: "WCH CH32X035 Datasheet v1.4".into(),
+        summary: "内置 USB-PD 与宽压 5V 供电的紧凑型 RISC-V MCU。".into(),
+        restrictions: vec!["需手动核对内部 48MHz RC 精度".into()],
         peripherals,
         pins,
         clock_spec: None,

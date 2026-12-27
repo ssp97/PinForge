@@ -25,6 +25,10 @@
           <option value="module_core">模组 / 核心板</option>
           <option value="dev_board">开发板</option>
         </select>
+        <select v-model="clockFilter" class="filter-sel" aria-label="时钟模型">
+          <option value="">全部时钟模型</option>
+          <option v-for="[label, count] in clockCounts" :key="label" :value="label">{{ label }} ({{ count }})</option>
+        </select>
         <input
           v-model="query"
           type="text"
@@ -99,7 +103,7 @@
               <td><span class="badge" :class="'badge-' + dev.coverage.package">{{ COVERAGE_LABEL[dev.coverage.package] }}</span></td>
               <td><span class="badge" :class="'badge-' + dev.coverage.pins">{{ COVERAGE_LABEL[dev.coverage.pins] }}</span></td>
               <td><span class="badge" :class="'badge-' + dev.coverage.conflict_rules">{{ COVERAGE_LABEL[dev.coverage.conflict_rules] }}</span></td>
-              <td><span class="badge" :class="'badge-' + (dev.coverage.clock_model === 'generic' && dev.coverage.clock_tree === 'full' ? 'partial' : dev.coverage.clock_tree)">{{ clockCoverageLabel(dev.coverage) }}</span></td>
+              <td><span class="badge" :class="'badge-' + (dev.coverage.clock_model !== 'graph' && dev.coverage.clock_tree === 'full' ? 'partial' : dev.coverage.clock_tree)">{{ clockCoverageLabel(dev.coverage) }}</span></td>
               <td class="muted-cell">{{ dev.data_source }}</td>
             </tr>
           </tbody>
@@ -139,6 +143,7 @@ const store = useAppStore();
 const query = ref("");
 const vendorFilter = ref("");
 const catFilter = ref("");
+const clockFilter = ref("");
 const visibleLimit = ref(100);
 const selected = ref<DeviceSummary | null>(store.catalog[0] || null);
 const selectedDetail = ref<DeviceDefinition | null>(null);
@@ -147,7 +152,7 @@ const vendors = computed(() =>
   [...new Set(store.catalog.map((d) => d.vendor))].sort()
 );
 
-const filtered = computed<DeviceSummary[]>(() => {
+const candidates = computed<DeviceSummary[]>(() => {
   const q = query.value.trim().toLowerCase();
   return store.catalog.filter((d) => {
     if (vendorFilter.value && d.vendor !== vendorFilter.value) return false;
@@ -162,9 +167,22 @@ const filtered = computed<DeviceSummary[]>(() => {
   });
 });
 
+const clockCounts = computed(() => {
+  const counts = new Map<string, number>();
+  for (const d of candidates.value) {
+    const label = clockCoverageLabel(d.coverage);
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  return [...counts];
+});
+const filtered = computed(() => clockFilter.value
+  ? candidates.value.filter(d => clockCoverageLabel(d.coverage) === clockFilter.value)
+  : candidates.value);
+
 const paged = computed(() => filtered.value.slice(0, visibleLimit.value));
 
-watch([query, vendorFilter, catFilter], () => {
+watch([query, vendorFilter, catFilter, clockFilter], () => {
+  if (!clockCounts.value.some(([label]) => label === clockFilter.value)) clockFilter.value = "";
   visibleLimit.value = 100;
 });
 
@@ -194,7 +212,8 @@ function catLabel(c: DeviceCategory): string {
 }
 
 .sub-header {
-  height: 54px;
+  min-height: 54px;
+  flex-wrap: wrap;
   padding: 0 20px;
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border);

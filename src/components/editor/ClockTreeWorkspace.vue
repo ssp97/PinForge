@@ -1,7 +1,7 @@
 <template>
   <div class="cubemx-clock-page">
     <!-- Unverified Clock Banner when device lacks full clock tree data -->
-    <div v-if="!device.clock_spec || clockEval?.coverage !== 'full'" class="unverified-banner">
+    <div v-if="!clockEval || (!graph && (!device.clock_spec || clockEval.coverage !== 'full'))" class="unverified-banner">
       <AlertTriangle :size="18" />
       <div>
         <strong>时钟尚未验证</strong>
@@ -15,7 +15,8 @@
     <template v-else>
       <!-- STM32CubeMX-style compact top toolbar -->
       <div class="cmx-toolbar">
-        <div class="tb-group">
+        <div v-if="graph?.scope === 'reference'" class="tb-group">开发板参考路径 · {{ graph.reference }}</div>
+        <div v-else class="tb-group">
           <button class="btn-sm btn-ghost" :disabled="!store.canUndo" title="撤销 (Ctrl+Z)" @click="store.undo()">
             <Undo2 :size="14" />
           </button>
@@ -42,6 +43,7 @@
             <input v-model="solveRequireUsb" type="checkbox" />
             <span>约束 USB 48MHz</span>
           </label>
+          <span v-if="graph?.scope === 'partial'" class="usb-chk" :title="graph.reference">部分时钟路径</span>
           <ClockTargets v-if="graph" :graph="graph" :cfg="cfg" />
         </div>
 
@@ -69,7 +71,7 @@
           :cfg="cfg" :nodes="clockEval.nodes" :highlighted="highlightedSet"
           @select="selectNode" @target="solveForTargetFreq" @lock="toggleClockLock" @edit="editGraph" />
         <div
-          v-else
+          v-else-if="device.clock_spec"
           class="cmx-sheet-scaler"
           :style="{ width: `${sheetWidth * zoom}px`, height: `${sheetHeight * zoom}px` }"
         >
@@ -672,7 +674,7 @@ const expanded = computed(() => isStm32.value || expandGeneric.value);
 const sheetWidth = computed(() => expanded.value ? 1280 : 800);
 const sheetHeight = computed(() => expanded.value ? 690 : 268);
 const hasUsb = computed(() => device.value.peripherals.some(p => p.peripheral_type.startsWith("USB")));
-const solveRequireUsb = ref(hasUsb.value);
+const solveRequireUsb = ref(hasUsb.value && (!graph.value || nodeStatus("PERIPH_USB") === "ok"));
 const requireUsb = computed(() => graph.value
   ? !!graph.value.usb && (!usbAdjustable.value || solveRequireUsb.value)
   : (expanded.value || hasUsb.value) && solveRequireUsb.value);
@@ -822,8 +824,8 @@ async function updateClockField<K extends keyof ClockConfig>(field: K, value: Cl
 async function solveForTargetFreq(targetSysclk: number) {
   if (!Number.isFinite(targetSysclk) || targetSysclk <= 0) return;
   const spec = device.value.clock_spec;
-  if (!spec) return;
-  const clamped = graph.value ? targetSysclk : Math.min(targetSysclk, spec.max_sysclk_mhz);
+  if (!spec && !graph.value) return;
+  const clamped = graph.value || !spec ? targetSysclk : Math.min(targetSysclk, spec.max_sysclk_mhz);
   const probeProj: ProjectFile = JSON.parse(JSON.stringify(project.value));
   probeProj.clock_config.target_sysclk_mhz = clamped;
   try {
@@ -844,13 +846,13 @@ async function solveForTargetFreq(targetSysclk: number) {
 
 async function resetClockToDefault() {
   const spec = device.value.clock_spec;
-  if (!spec) return;
-  const probeProj: ProjectFile = JSON.parse(JSON.stringify(project.value));
   if (graph.value) {
     const reset = graph.value.reset;
     await store.commitProjectMutation("重置时钟树", p => applyConfig(p, reset));
     return;
   }
+  if (!spec) return;
+  const probeProj: ProjectFile = JSON.parse(JSON.stringify(project.value));
   probeProj.clock_config.target_sysclk_mhz = spec.max_sysclk_mhz;
   probeProj.clock_config.locked_nodes = [];
   const res = await backend.autoSolveClock(probeProj, false);
