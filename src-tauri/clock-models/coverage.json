@@ -1,13 +1,134 @@
 {
   "totals": {
-    "main": 3257,
+    "main": 6576,
     "partial": 0,
     "reference": 0,
     "generic": 2
   },
-  "entries": 3259,
-  "profiles": 119,
-  "matched": 3257,
+  "entries": 6578,
+  "profiles": 443,
+  "matched": 6576,
+  "vendors": {
+    "STMicroelectronics": {
+      "entries": 3113,
+      "main": 3113,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "WCH (沁恒)": {
+      "entries": 143,
+      "main": 141,
+      "partial": 0,
+      "reference": 0,
+      "generic": 2
+    },
+    "Unknown": {
+      "entries": 3,
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "NXP": {
+      "entries": 452,
+      "main": 452,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Microchip": {
+      "entries": 586,
+      "main": 586,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐)": {
+      "entries": 521,
+      "main": 521,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Bouffalo Lab (博流)": {
+      "entries": 13,
+      "main": 13,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "TI": {
+      "entries": 568,
+      "main": 568,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌)": {
+      "entries": 548,
+      "main": 548,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Espressif": {
+      "entries": 76,
+      "main": 76,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "GigaDevice (兆易创新)": {
+      "entries": 162,
+      "main": 162,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "HPMicro (先楫)": {
+      "entries": 44,
+      "main": 44,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Puya (普冉)": {
+      "entries": 96,
+      "main": 96,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nordic": {
+      "entries": 12,
+      "main": 12,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Renesas (瑞萨)": {
+      "entries": 196,
+      "main": 196,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Raspberry Pi": {
+      "entries": 9,
+      "main": 9,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "SiFli (思澈)": {
+      "entries": 36,
+      "main": 36,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    }
+  },
   "stTrees": 68,
   "wchRegisters": 13,
   "halFiles": 15,
@@ -452,6 +573,1878 @@
     },
     "STM32L5": {
       "main": 40,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "NXP / i.MX RT1060": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Microchip / ATmega": {
+      "main": 331,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Microchip / SAMD09": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Microchip / SAMD10": {
+      "main": 7,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Microchip / SAMD11": {
+      "main": 4,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Microchip / SAMD21": {
+      "main": 53,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Microchip / SAMD51": {
+      "main": 6,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Microchip / SAM": {
+      "main": 15,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Microchip / SAME51": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Microchip / SAME53": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Microchip / SAME54": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Microchip / SAME70": {
+      "main": 9,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Microchip / SAML21": {
+      "main": 20,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Microchip / SAMV71": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Microchip / ATtiny": {
+      "main": 129,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / AX58200": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Bouffalo Lab (博流) / BL60x": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Bouffalo Lab (博流) / BL61x": {
+      "main": 5,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Bouffalo Lab (博流) / BL70x": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Bouffalo Lab (博流) / BL70xL": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Bouffalo Lab (博流) / BL808": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "TI / CC430": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / CM1003": {
+      "main": 5,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / CM2003": {
+      "main": 6,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / CM2052": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / CM2053": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / CM2U51": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / CM2U54": {
+      "main": 4,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / CM3033": {
+      "main": 13,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / CM3034": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSoC4000S": {
+      "main": 27,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSoC4000T": {
+      "main": 13,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSoC4100S": {
+      "main": 25,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSoC4HVMS64k": {
+      "main": 9,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSoC4100SPlus": {
+      "main": 29,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSoC4HVPA144k": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSoC4HVMS128k": {
+      "main": 8,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSoC4100SL": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSoC4100TPlus": {
+      "main": 12,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSoC4100SMax": {
+      "main": 14,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSoC4HVPA-SPM1.0": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSoC4100TPlus256KB": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSoC4500S": {
+      "main": 9,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSoC4500H": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSoC4700S": {
+      "main": 12,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSoC60": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSoC61": {
+      "main": 22,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSoC62": {
+      "main": 18,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSoC63": {
+      "main": 13,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSoC64": {
+      "main": 6,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSoC6": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PAG2S": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / CCG6DF_CFP": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / CCG7S": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / CCG7D": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / CCG8": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / CCG8DF_CFP": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PMG1S0": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PMG1S1": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PMG1B1": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PMG1S2": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PMG1B2": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PMG1S3": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / CYT2B6": {
+      "main": 4,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / CYT2B7": {
+      "main": 6,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / CYT2B9": {
+      "main": 5,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / CYT2BL": {
+      "main": 5,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / CYT3BB": {
+      "main": 4,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / CYT3DL": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / CYT4BB": {
+      "main": 4,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / CYT4BF": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / CYT4DN": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / CYT4EN": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / CYT6BJ": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / FX2G3": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / FX3G2": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / 20829": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / 89829": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Espressif / ESP32": {
+      "main": 15,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Espressif / ESP32-C3": {
+      "main": 9,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Espressif / ESP32-C5": {
+      "main": 8,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Espressif / ESP32-C6": {
+      "main": 8,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Espressif / ESP32-C61": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Espressif / ESP32-H2": {
+      "main": 4,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Espressif / ESP32-P4": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Espressif / ESP32-S2": {
+      "main": 12,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Espressif / ESP32-S3": {
+      "main": 8,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Espressif / ESP32-S31": {
+      "main": 4,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Espressif / ESP32-C2": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "GigaDevice (兆易创新) / GD32A503": {
+      "main": 10,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "GigaDevice (兆易创新) / GD32C231": {
+      "main": 8,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "GigaDevice (兆易创新) / GD32E103": {
+      "main": 8,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "GigaDevice (兆易创新) / GD32E507": {
+      "main": 6,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "GigaDevice (兆易创新) / GD32F303": {
+      "main": 21,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "GigaDevice (兆易创新) / GD32F350": {
+      "main": 14,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "GigaDevice (兆易创新) / GD32F403": {
+      "main": 18,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "GigaDevice (兆易创新) / GD32F405": {
+      "main": 7,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "GigaDevice (兆易创新) / GD32F407": {
+      "main": 12,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "GigaDevice (兆易创新) / GD32F450": {
+      "main": 11,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "GigaDevice (兆易创新) / GD32F470": {
+      "main": 11,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "GigaDevice (兆易创新) / GD32F527": {
+      "main": 8,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "GigaDevice (兆易创新) / GD32H759": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "GigaDevice (兆易创新) / GD32H75E": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "GigaDevice (兆易创新) / GD32L233": {
+      "main": 10,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "GigaDevice (兆易创新) / GD32VF103": {
+      "main": 14,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "HPMicro (先楫) / HPM5300": {
+      "main": 4,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "HPMicro (先楫) / HPM5E00": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "HPMicro (先楫) / HPM6200": {
+      "main": 6,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "HPMicro (先楫) / HPM6300": {
+      "main": 6,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "HPMicro (先楫) / HPM6400": {
+      "main": 6,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "HPMicro (先楫) / HPM6700": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "HPMicro (先楫) / HPM6800": {
+      "main": 6,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "HPMicro (先楫) / HPM6E00": {
+      "main": 7,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "HPMicro (先楫) / HPM6P00": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / I9160": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / I9361": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / I94_4": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / I94_6": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "NXP / Kinetis-K32LX": {
+      "main": 17,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "NXP / LPC51U68": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "NXP / LPC54XXX": {
+      "main": 29,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "NXP / LPC55XXX": {
+      "main": 28,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / M031": {
+      "main": 27,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / M032": {
+      "main": 14,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / M051": {
+      "main": 8,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / M052": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / M054": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / M056": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / M058": {
+      "main": 6,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / M071M": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / M071R1S": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / M071QV": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / M091": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / M0A2": {
+      "main": 4,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / M200": {
+      "main": 9,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / M231K": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / M231L": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / M231N": {
+      "main": 4,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / M231S": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / M231T": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / M2351": {
+      "main": 4,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / M2354": {
+      "main": 4,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / M250": {
+      "main": 51,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / M261": {
+      "main": 9,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / M2A0": {
+      "main": 4,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / M2L0": {
+      "main": 13,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / M2U0": {
+      "main": 9,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / M3333": {
+      "main": 9,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / M3334": {
+      "main": 9,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / M3351": {
+      "main": 9,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / M33BU": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / M430": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / M450": {
+      "main": 16,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / M460": {
+      "main": 30,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / M470": {
+      "main": 9,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / M480": {
+      "main": 39,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / M4521": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / M5531": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / M55M1": {
+      "main": 4,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / MA35D0": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / MA35D1": {
+      "main": 4,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / MA35D2": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / MA35H0": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "NXP / MCXA": {
+      "main": 81,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "NXP / MCXC": {
+      "main": 29,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "NXP / MCXE": {
+      "main": 15,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "NXP / MCXL": {
+      "main": 4,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "NXP / MCXN": {
+      "main": 40,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "NXP / MCXW": {
+      "main": 10,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / MG51": {
+      "main": 6,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "NXP / i.MX RT10xx": {
+      "main": 17,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "NXP / i.MX RT1170": {
+      "main": 7,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "NXP / i.MX RT1180": {
+      "main": 14,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "NXP / i.MX RT500": {
+      "main": 6,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "NXP / i.MX RT600": {
+      "main": 6,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "NXP / i.MX RT700": {
+      "main": 6,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / Mini51": {
+      "main": 5,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "NXP / Kinetis-K0X": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "NXP / Kinetis-K2X": {
+      "main": 26,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "NXP / Kinetis-K6X": {
+      "main": 12,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "NXP / Kinetis-K8X": {
+      "main": 5,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "NXP / Kinetis-KE1XZ": {
+      "main": 32,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "NXP / Kinetis-KE1XF": {
+      "main": 9,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "NXP / Kinetis-KL2X": {
+      "main": 11,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "NXP / Kinetis-KM3X": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "NXP / Kinetis-KV3X": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "NXP / Kinetis-KV5X": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "NXP / Kinetis-KWX": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / ML51": {
+      "main": 14,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / ML5156": {
+      "main": 4,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / ML56": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Puya (普冉) / MS32C001B": {
+      "main": 6,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Puya (普冉) / MS32C001": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / MS51": {
+      "main": 8,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "TI / MSP430AFE2": {
+      "main": 9,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "TI / MSP430F1": {
+      "main": 30,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "TI / MSP430F2": {
+      "main": 65,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "TI / MSP430F5": {
+      "main": 68,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "TI / MSP430FR5": {
+      "main": 10,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "TI / MSP430G2": {
+      "main": 167,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "TI / MSPM0C": {
+      "main": 27,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "TI / MSPM0G": {
+      "main": 92,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "TI / MSPM0H": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "TI / MSPM0L": {
+      "main": 94,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "TI / MSPS003": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / MUG51": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / N574F128": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / N574F1K5": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / N76E": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / N76S": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / N9H30": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / N9H30XXXIIM": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / N9H31": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / Nano100": {
+      "main": 15,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / NDA102": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / NUC1264": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / NM1200": {
+      "main": 4,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / NM1120": {
+      "main": 4,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / NM1500": {
+      "main": 4,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nordic / nRF51": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nordic / nRF52": {
+      "main": 8,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nordic / nRF53": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nordic / nRF91": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / NSC128": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / NUC029AE": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / NUC029AN": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / NUC029XDE": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / NUC100": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / NUC120": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / NUC121": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / NUC125": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / NUC126": {
+      "main": 4,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / NUC130": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / NUC140": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / NUC200": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / NUC220": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / NUC230": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / NUC240": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / NUC472": {
+      "main": 8,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / NUC505": {
+      "main": 5,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / NUC970": {
+      "main": 4,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / NUC980": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Nuvoton (新唐) / NUC990": {
+      "main": 6,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSC1M2": {
+      "main": 12,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSC1M3": {
+      "main": 6,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSC3M3": {
+      "main": 10,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSC3M5": {
+      "main": 12,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSC3M6": {
+      "main": 8,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSC3M7": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSC3M8": {
+      "main": 7,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSC3P2": {
+      "main": 10,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSC3P5": {
+      "main": 10,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSC3P6": {
+      "main": 8,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSC3P7": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSC3P8": {
+      "main": 7,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSE8x2": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSE8x3": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSE8xxGO": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSE8x5": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSE8xxGP": {
+      "main": 4,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / PSE8x6": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Puya (普冉) / PY32F002A": {
+      "main": 4,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Puya (普冉) / PY32F002B": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Puya (普冉) / PY32F003": {
+      "main": 16,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Puya (普冉) / PY32F030": {
+      "main": 24,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Puya (普冉) / PY32F031": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Puya (普冉) / PY32F040": {
+      "main": 6,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Puya (普冉) / PY32F071": {
+      "main": 4,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Puya (普冉) / PY32F072": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Puya (普冉) / PY32F403": {
+      "main": 10,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Puya (普冉) / PY32L020": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Puya (普冉) / PY32M010A": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Puya (普冉) / PY32M020": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Puya (普冉) / PY32M030": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Puya (普冉) / PY32M031": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Puya (普冉) / PY32M070": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Puya (普冉) / PY32MD310": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Puya (普冉) / PY32MD320": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Puya (普冉) / PY32MD410": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Puya (普冉) / PY32MD420": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Puya (普冉) / PY32T020": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Renesas (瑞萨) / RA0": {
+      "main": 18,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Renesas (瑞萨) / RA2": {
+      "main": 41,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Renesas (瑞萨) / RA4": {
+      "main": 38,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Renesas (瑞萨) / RA6": {
+      "main": 43,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Renesas (瑞萨) / RA8": {
+      "main": 56,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Raspberry Pi / RP2040": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Raspberry Pi / RP2350": {
+      "main": 6,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "NXP / RW61x": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "NXP / S32K1": {
+      "main": 20,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "NXP / S32K3": {
+      "main": 12,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "SiFli (思澈) / SF32LB57": {
+      "main": 13,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "SiFli (思澈) / SF32LB52": {
+      "main": 10,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "SiFli (思澈) / SF32LB56": {
+      "main": 7,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "SiFli (思澈) / SF32LB58": {
+      "main": 6,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / WLC1": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / XMC1100": {
+      "main": 16,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / XMC1200": {
+      "main": 18,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / XMC1300": {
+      "main": 24,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / XMC1400": {
+      "main": 22,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / XMC4100": {
+      "main": 8,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / XMC4200": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / XMC4300": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / XMC4400": {
+      "main": 6,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / XMC4500": {
+      "main": 8,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / XMC4700": {
+      "main": 6,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / XMC4800": {
+      "main": 9,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / XMC5100": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / XMC5200": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / XMC5300": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / XMC7100": {
+      "main": 7,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "Infineon (英飞凌) / XMC7200": {
+      "main": 2,
       "partial": 0,
       "reference": 0,
       "generic": 0

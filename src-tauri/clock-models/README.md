@@ -15,18 +15,43 @@ Rust 编译时嵌入 [手工模型](models.json)、[批量生成的模型](gener
 
 [输入解析器](../../scripts/clock-input.mjs) 读取 [ST MCU XML 与板级 IOC](https://github.com/STMicroelectronics/STM32_open_pin_data) 和 [WCH 芯片、封装与 RCC 枚举](https://github.com/ch32-rs/ch32-data)。`--svd` 可选，仅提取 CMSIS-SVD 明确列出的字段供核对，不展开继承、数组和寄存器簇。板级检查按系列选取实际输出字段，例如 L4 的 PLLR、H7 的 DIVP1，与选用 PLL 的 SYSCLK 记录比对。
 
+非 STM32/WCH 器件由 [`scripts/clock-vendors/`](../../scripts/clock-vendors) 下的厂商模块按器件目录行生成，[`scripts/build-clocks.mjs`](../../scripts/build-clocks.mjs) 中的 `vendorSpecs` 统一加载这些模块并写入 `generated.json`。每个模块导出 `vendor` 与 `resolve(row, ctx)`；`ctx` 提供 `part`、`series`、`maxFreq`、`usb`、`usbHs`、`root`、`cache`、`row`。单厂商可用 `node scripts/clock-vendors/_selftest.mjs <vendor>`（例如 `microchip`、`nxp`）检查图结构、默认值、目标频率和 USB 48 MHz 路径。
+
 更新 [HAL 约束](st-hal.json) 时，传入 `--hal=目录`，目录中的文件名用 `stm32f4xx_hal_rcc.h` 或 `f4.h`。更新 [WCH SDK 参数](wch-sdk.json) 时，传入 `--sdk=目录`，每个仓库放一份同名的系统初始化源码和来源地址，例如 `ch32v307.c` 与 `ch32v307.url`。两份 JSON 都记录了来源。传入目录时会重建对应快照，请准备完整输入。
 
 在 [系列规则](../../scripts/clock-profiles.mjs) 中选择已核对的时钟连接、频率范围、分频值和布局。相同结构与参数会共用一个模型。新增分支后执行构建与检查，核对报告的 `missing`、`boards.review` 和对应系列条目数。请勿直接编辑 `generated.json`。
 
 ## 覆盖范围
 
-- **主时钟树** 支持所列晶振、主 PLL（含整数、分数与多 PLL 域）、系统和总线分频、外设选源的计算与求解。STM32MP1/MP2、STM32N6 与 STM32WB0/WL3/WL4 按具体子系统建模，WCH CH32H4、CH32V4x7、CH32X0、CH32X3x5、CH564、CH565/CH569 也已进入可编辑主路径。只展示已建模的外设路径，未包含供电档位与 Flash 等待周期。
+- **主时钟树** 支持所列晶振、主 PLL（含整数、分数与多 PLL 域）、系统和总线分频、外设选源的计算与求解。STM32MP1/MP2、STM32N6 与 STM32WB0/WL3/WL4 按具体子系统建模，WCH CH32H4、CH32V4x7、CH32X0、CH32X3x5、CH564、CH565/CH569 也已进入可编辑主路径。目录中其余 14 家厂商的 3319 条条目同样全部进入可编辑主路径，`coverage.json` 显示 `main: 6576`、`generic: 2`，后者仍是 `CH645F`、`CH645W`。只展示已建模的外设路径，未包含供电档位与 Flash 等待周期。
 - **部分路径** 只开放部分已知时钟源和设置，用于资料暂不足以补齐主路径的系列。
 - **参考路径** 只读展示板级时钟实例并保留来源文件名，不支持编辑和求解。当前 STM32MP1/MP2 已按可编辑主路径建模。
 - **通用试算** 仅用于估算。CH645F、CH645W 可从 [WCH 产品页](https://www.wch.cn/products/CH645.html) 核对主频上限，具体分频规则仍待核对。
 
 器件库管理页的时钟筛选项显示当前厂商、分类及搜索条件下的条目数。报告按器件和开发板条目计数，包含手工维护的器件和核心板。
+
+### 多厂商主时钟树
+
+下表按当前器件目录统计，14 家共 3319 条，合计 324 个独立图。各图 `reference` 字段记录对应手册章节或本地数据源；同一系列内结构一致的封装共用模型。
+
+| 厂商 | 条目 | 独立图 | 依据与覆盖 |
+|---|---:|---:|---|
+| Microchip | 586 | 45 | AVR CLKPR/CLKCTRL/PLL 与 SAM/SAMD/SAME/SAML/SAMV 手册；本地 `modm-devices`、KiCad 符号 |
+| TI | 568 | 15 | MSP430 家族指南 SLAU049/144/208/272、CC430/AFE2xx；MSPM0 本地 `mspm0-data-generated` 与 SLAU846/847/893/923 |
+| Infineon (英飞凌) | 548 | 32 | 本地 `infineon-device-db` 4.43.0.11698；PSoC4/6/Control/Edge、XMC、TRAVEO T2G、EZ-USB、AIROC 的 SRSS/PATH/SCU 章节 |
+| Nuvoton (新唐) | 521 | 103 | 各系列 TRM Clock Controller 章节、本地 NuMicro DFP 1.3.10 与 `NuTool-PinConfigure`；M23/MPU/8051 部分系列按家族级模板覆盖 |
+| NXP | 452 | 42 | 本地 `hal_nxp` DTS；Kinetis/LPC/MCX/S32K/i.MX RT 的 SCG/CCM/时钟分频章节，含手工补充的 `MIMXRT1062DVL6A` |
+| Renesas (瑞萨) | 196 | 26 | RA0/2/4/6/8 Hardware Manual CGC 章节与本地 FSP 6.7.0 BSP pack |
+| GigaDevice (兆易创新) | 162 | 16 | Zephyr `hal_gigadevice` RCU 驱动（commit `0d5f4f06e8119ceab2d001f7abac55e5ea80f4ae`）及官方 GD32E50x 固件库/系统配置 |
+| Puya (普冉) | 96 | 11 | 本地 `py32-data` 的 RCC 寄存器、芯片与 die 描述，辅以本地 SVD/HAL |
+| Espressif | 76 | 11 | 本地 `esp-hal` 的 `esp-metadata/devices/*/clocks.toml` |
+| HPMicro (先楫) | 44 | 9 | 本地 `hpm-data` 的 PLLCTL/SYSCTL 寄存器与芯片/家族 YAML，HPM SDK 时钟驱动和系列头文件 |
+| SiFli (思澈) | 36 | 2 | SF32LB52/56/57/58 HPSYS RCC 时钟源、DLL/PLL、总线与低功耗域 |
+| Bouffalo Lab (博流) | 13 | 5 | `bl_mcu_sdk` 的 BL602/616/702/808 `clock.c` 与本地上游资料 |
+| Nordic | 12 | 5 | nRF51/52/53/91 的 CLOCK/HFCLK 与双核时钟路径 |
+| Raspberry Pi | 9 | 2 | RP2040/RP2350 CLOCKS/PLL、USB、外设与 32 kHz 路径 |
+
+部分型号的上游描述不完整，相关模块采用系列级模板并在图的 `reference` 中标注；后续补齐具体 TRM 时只需修改对应厂商模块，再执行 `npm run clock:build` 与 `npm run clock:check`。
 
 ## 器件匹配与复用
 

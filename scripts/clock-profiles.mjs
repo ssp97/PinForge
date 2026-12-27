@@ -538,3 +538,5 @@ export function wch(info, registers, sdk) {
     return g;
   }
 }
+
+export { MHz, range, ahb, apb, even, bounds, osc, out, mux, factor, div, mul, numFactor, numDiv, numMul, add, base, high, low, system, buses, usb };
