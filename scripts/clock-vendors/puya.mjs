@@ -8,19 +8,19 @@ import {
   mul,
   numMul,
   base,
-  low,
   buses,
 } from "../clock-profiles.mjs";
 
 export const vendor = "Puya (普冉)";
 
 const HSI_DIVS = [1, 2, 4, 8, 16, 32, 64, 128];
-const F030_HSI_CHOICES = [4, 8, 16, 22.12, 24];
+const F0_HSI_CHOICES = [4, 8, 16, 22.12, 24];
+const F002A_HSI_CHOICES = [8, 24];
 const F002B_HSI_CHOICES = [4, 8, 24];
 const T020_HSI_CHOICES = [24, 48];
 const MS32C001B_HSI_CHOICES = [24, 48];
 
-function hsiOscillator(mhz, choices = [4, 8, 16, 22.12, 24]) {
+function hsiOscillator(mhz, choices = F0_HSI_CHOICES) {
   return {
     ...osc(mhz, "HSI · internal RC"),
     tune: "hsi_mhz",
@@ -31,7 +31,7 @@ function hsiOscillator(mhz, choices = [4, 8, 16, 22.12, 24]) {
   };
 }
 
-function hseOscillator() {
+function hseOscillator(maxMhz = 32) {
   return {
     ...osc(8, "HSE · crystal / clock"),
     field: "hse_enabled",
@@ -39,17 +39,24 @@ function hseOscillator() {
     unit: MHz,
     pins: "OSC_HSE",
     solve: true,
-    ranges: bounds(4, 32),
-    max: 32 * MHz,
+    ranges: bounds(4, maxMhz),
+    max: maxMhz * MHz,
   };
 }
 
-function addLowSources(g, { rtc = true, hseRtc = false } = {}) {
+function addLowSources(g, {
+  rtc = true,
+  lse = true,
+  rtcHseDivs = [],
+  lsc = false,
+  lsco = false,
+  lsiHz = 32768,
+} = {}) {
   const n = g.nodes;
   const d = g.defaults;
-  d.lse_khz = 32.768;
-  if (!rtc) {
-    n.LSI = { kind: "osc", hz: 32000, label: "LSI · 32 kHz" };
+  n.LSI = { kind: "osc", hz: lsiHz, label: `LSI · ${lsiHz / 1000} kHz` };
+  if (lse) {
+    d.lse_khz = 32.768;
     n.LSE = {
       kind: "osc",
       hz: 32768,
@@ -60,23 +67,43 @@ function addLowSources(g, { rtc = true, hseRtc = false } = {}) {
       solve: true,
       unit: 1000,
     };
-    return;
   }
-  low(g);
-  if (hseRtc) {
-    n.HSE_DIV128 = div("HSE", [128], null, "HSE ÷ 128 · RTC");
+
+  if (rtc) {
+    d.rtc_source = "LSI";
+    const inputs = lse ? ["LSE", "LSI"] : ["LSI"];
+    for (const divisor of rtcHseDivs) {
+      const id = `HSE_DIV${divisor}`;
+      n[id] = div("HSE", [divisor], null, `HSE ÷ ${divisor} · RTC`);
+      inputs.push(id);
+    }
     n.RTC_MUX = {
-      ...mux(["LSE", "LSI", "HSE_DIV128"], "rtc_source", "RTC clock mux", "LSI"),
+      ...mux(inputs, "rtc_source", "RTC clock mux", "LSI"),
       required: true,
     };
+    n.RTC = { ...out("RTC_MUX", "RTC"), unit: 1000 };
+  }
+
+  if (lse && lsc) {
+    d.lsc_source = "LSI";
+    n.LSC_MUX = mux(["LSI", "LSE"], "lsc_source", "Low-speed clock mux", "LSI");
+    n.LSC = out("LSC_MUX", "LSC");
+  }
+
+  if (lse && lsco) {
+    d.lsco_source = "LSI";
+    n.LSCO_MUX = mux(["LSI", "LSE"], "lsco_source", "LSCO clock mux", "LSI");
+    n.LSCO = out("LSCO_MUX", "LSCO");
   }
 }
 
-function addLptim(g, maxFreq) {
+function addLptim(g, maxFreq, { lse = true } = {}) {
   const n = g.nodes;
   const d = g.defaults;
   d.lptim_source = "APB1";
-  n.LPTIM_MUX = mux(["APB1", "LSI", "LSE"], "lptim_source", "LPTIM1 clock source", "APB1");
+  const inputs = ["APB1", "LSI"];
+  if (lse) inputs.push("LSE");
+  n.LPTIM_MUX = mux(inputs, "lptim_source", "LPTIM1 clock source", "APB1");
   n.LPTIM = out("LPTIM_MUX", "LPTIM1", maxFreq);
 }
 
@@ -97,12 +124,26 @@ function addUsb(g) {
   g.usb = "PERIPH_USB";
 }
 
-function noPllGraph({ reference, maxFreq, hsiChoices, hsiMhz, hsiMax, lptim = true, rtc = false }) {
+function noPllGraph({
+  reference,
+  maxFreq,
+  hsiChoices,
+  hsiMhz,
+  hsiMax,
+  lptim = true,
+  rtc = false,
+  lse = true,
+  lsc = false,
+  lsco = false,
+  rtcHseDivs = [],
+  hseMax = 32,
+  targetMhz,
+}) {
   const g = base(reference, maxFreq, "auto");
   const n = g.nodes;
   const d = g.defaults;
   Object.assign(d, {
-    target_sysclk_mhz: maxFreq,
+    target_sysclk_mhz: targetMhz ?? hsiMhz,
     hsi_mhz: hsiMhz,
     hsi_div: 1,
     hse_enabled: false,
@@ -111,24 +152,30 @@ function noPllGraph({ reference, maxFreq, hsiChoices, hsiMhz, hsiMax, lptim = tr
   });
   n.HSI = hsiOscillator(hsiMhz, hsiChoices);
   n.HSI_DIV = div("HSI", HSI_DIVS, "hsi_div", "HSISYS · HSI prescaler", hsiMax);
-  n.HSE = hseOscillator();
-  addLowSources(g, { rtc });
+  n.HSE = hseOscillator(hseMax);
+  addLowSources(g, { rtc, lse, rtcHseDivs, lsc, lsco });
+  const sysInputs = ["HSI_DIV", "HSE", "LSI"];
+  const sysKeys = ["HSI", "HSE", "LSI"];
+  if (lse) {
+    sysInputs.push("LSE");
+    sysKeys.push("LSE");
+  }
   n.SYS_MUX = {
-    ...mux(["HSI_DIV", "HSE", "LSI", "LSE"], "sysclk_source", "System Clock Mux", "HSI"),
-    keys: ["HSI", "HSE", "LSI", "LSE"],
+    ...mux(sysInputs, "sysclk_source", "System Clock Mux", "HSI"),
+    keys: sysKeys,
   };
   n.SYSCLK = out("SYS_MUX", "SYSCLK", maxFreq);
   buses(g, maxFreq, maxFreq, null);
-  if (lptim) addLptim(g, maxFreq);
+  if (lptim) addLptim(g, maxFreq, { lse });
   return g;
 }
 
 function f030Graph(maxFreq, { rtc = true } = {}) {
-  const g = base("Puya PY32F0x / M0x / MD3x0 · RCC (rcc_f030.yaml / py32f0xx_hal_rcc.c)", maxFreq, "auto");
+  const g = base("Puya PY32F0x / M0x / MD3x0 · RCC (rcc_f030.yaml / PY32F0xx HAL)", maxFreq, "auto");
   const n = g.nodes;
   const d = g.defaults;
-  const hsiMhz = maxFreq >= 48 ? 24 : maxFreq >= 32 ? 16 : 24;
-  const sysclkSource = maxFreq >= 32 ? "PLL" : "HSI";
+  const hsiMhz = 24;
+  const sysclkSource = maxFreq >= 48 ? "PLL" : "HSI";
   Object.assign(d, {
     target_sysclk_mhz: maxFreq,
     hsi_mhz: hsiMhz,
@@ -138,10 +185,10 @@ function f030Graph(maxFreq, { rtc = true } = {}) {
     pll_source: "HSI",
     sysclk_source: sysclkSource,
   });
-  n.HSI = hsiOscillator(hsiMhz, F030_HSI_CHOICES);
+  n.HSI = hsiOscillator(hsiMhz, F0_HSI_CHOICES);
   n.HSI_DIV = div("HSI", HSI_DIVS, "hsi_div", "HSISYS · HSI prescaler", 24);
   n.HSE = hseOscillator();
-  addLowSources(g, { rtc, hseRtc: rtc });
+  addLowSources(g, { rtc, lse: true, rtcHseDivs: [128], lsco: true });
   n.PLL_MUX = {
     ...mux(["HSI", "HSE"], "pll_source", "PLL clock source", "HSI"),
     ranges: bounds(16, 24),
@@ -153,11 +200,11 @@ function f030Graph(maxFreq, { rtc = true } = {}) {
   };
   n.SYSCLK = out("SYS_MUX", "SYSCLK", maxFreq);
   buses(g, maxFreq, maxFreq, null);
-  addLptim(g, maxFreq);
+  addLptim(g, maxFreq, { lse: true });
   return g;
 }
 
-function f072Graph(maxFreq, usb) {
+function f072Graph(maxFreq, usb, { lsc = false } = {}) {
   const g = base("Puya PY32F07x / M0x0 / MD4x0 · RCC (rcc_f072.yaml / PY32F0xx HAL)", maxFreq, "auto");
   const n = g.nodes;
   const d = g.defaults;
@@ -171,10 +218,10 @@ function f072Graph(maxFreq, usb) {
     pll_mul: 3,
     sysclk_source: "PLL",
   });
-  n.HSI = hsiOscillator(24, F030_HSI_CHOICES);
+  n.HSI = hsiOscillator(24, F0_HSI_CHOICES);
   n.HSI_DIV = div("HSI", HSI_DIVS, "hsi_div", "HSISYS · HSI prescaler", 24);
   n.HSE = hseOscillator();
-  addLowSources(g, { rtc: true, hseRtc: true });
+  addLowSources(g, { rtc: true, lse: true, rtcHseDivs: [128], lsc, lsco: !lsc });
   n.PLL_MUX = {
     ...mux(["HSI", "HSE"], "pll_source", "PLL clock source", "HSI"),
     ranges: bounds(16, 24),
@@ -187,13 +234,13 @@ function f072Graph(maxFreq, usb) {
   n.SYSCLK = out("SYS_MUX", "SYSCLK", maxFreq);
   buses(g, maxFreq, maxFreq, null);
   addAdc(g, "APB1", [2, 4, 6, 8]);
-  addLptim(g, maxFreq);
+  addLptim(g, maxFreq, { lse: true });
   if (usb) addUsb(g);
   return g;
 }
 
 function f403Graph() {
-  const g = base("Puya PY32F403 · RCC (OpenPuya PY32F4xx_Firmware / py32f403_hal_rcc)", 144, "auto");
+  const g = base("Puya PY32F403 · RCC (PY32F403xx.svd / OpenPuya PY32F4xx HAL)", 144, "auto");
   const n = g.nodes;
   const d = g.defaults;
   Object.assign(d, {
@@ -208,7 +255,7 @@ function f403Graph() {
   n.HSI = osc(8, "HSI · 8 MHz");
   n.HSI48 = osc(48, "HSI48 · 48 MHz");
   n.HSE = hseOscillator();
-  addLowSources(g, { rtc: true, hseRtc: true });
+  addLowSources(g, { rtc: true, lse: true, rtcHseDivs: [128], lsiHz: 40000 });
   n.HSE_DIV2 = div("HSE", [2], null, "HSE ÷ 2 · PLL");
   n.PLL_MUX = mux(["HSI", "HSE", "HSE_DIV2"], "pll_source", "PLL clock source", "HSI");
   n.PLL = numMul("PLL_MUX", "pll_mul", "PLL · ×2–63", 2, 63, { fit: true, max: 144 });
@@ -236,53 +283,104 @@ export function resolve(row, ctx = {}) {
 
   if (series === "MS32C001B") {
     return noPllGraph({
-      reference: "Puya MS32C001B · RCC (rcc_ms32c001b.yaml)",
+      reference: "Puya MS32C001B · RCC (rcc_ms32c001b.yaml / SVD MS32C001Bxx.svd; no PLL/RTC)",
       maxFreq,
       hsiChoices: MS32C001B_HSI_CHOICES,
       hsiMhz: maxFreq >= 48 ? 48 : 24,
       hsiMax: Math.max(...MS32C001B_HSI_CHOICES),
       lptim: true,
       rtc: false,
+      lse: true,
+      lsc: true,
     });
   }
 
   if (series === "PY32T020") {
     return noPllGraph({
-      reference: "Puya PY32T020 · RCC (PY32T020 SVD / system_py32t020.c)",
+      reference: "Puya PY32T020 · RCC (PY32T020xx.svd / OpenPuya PY32T020_Firmware py32t020_ll_rcc.h; no PLL/LPTIM)",
       maxFreq,
       hsiChoices: T020_HSI_CHOICES,
-      hsiMhz: maxFreq >= 48 ? 48 : 24,
+      hsiMhz: 48,
       hsiMax: Math.max(...T020_HSI_CHOICES),
       lptim: false,
       rtc: true,
+      lse: true,
+      lsc: true,
+      rtcHseDivs: [8, 32, 128],
     });
   }
 
   if (["MS32C001", "PY32F002B", "PY32L020", "PY32M010A"].includes(series)) {
     const hsiChoices = maxFreq >= 48 ? [...F002B_HSI_CHOICES, 48] : F002B_HSI_CHOICES;
     return noPllGraph({
-      reference: "Puya PY32F0/L0/M0/MS32C001 · RCC (rcc_f002b.yaml / system_py32l020.c)",
+      reference: "Puya PY32F0/L0/M0/MS32C001 · RCC (rcc_f002b.yaml / SVD; no PLL/RTC)",
       maxFreq,
       hsiChoices,
       hsiMhz: maxFreq >= 48 ? 48 : 24,
       hsiMax: Math.max(...hsiChoices),
       lptim: true,
       rtc: false,
+      lse: true,
+      lsco: true,
     });
   }
 
-  if (["PY32F002A", "PY32F003", "PY32F030", "PY32M020", "PY32M030", "PY32MD310", "PY32MD320"].includes(series)) {
-    return f030Graph(maxFreq, { rtc: series !== "PY32F002A" });
+  if (series === "PY32F002A") {
+    return noPllGraph({
+      reference: "Puya PY32F002A · RCC (PY32F002Axx.svd / OpenPuya PY32F0xx_Firmware; no PLL/LSE/RTC)",
+      maxFreq,
+      hsiChoices: F002A_HSI_CHOICES,
+      hsiMhz: 24,
+      hsiMax: Math.max(...F002A_HSI_CHOICES),
+      lptim: true,
+      rtc: false,
+      lse: false,
+      hseMax: 24,
+      targetMhz: 24,
+    });
+  }
+
+  if (series === "PY32F003") {
+    return noPllGraph({
+      reference: "Puya PY32F003 · RCC (PY32F003xx.svd / rcc_f030.yaml; no PLL)",
+      maxFreq,
+      hsiChoices: F0_HSI_CHOICES,
+      hsiMhz: 24,
+      hsiMax: 24,
+      lptim: true,
+      rtc: true,
+      lse: true,
+      lsco: true,
+      rtcHseDivs: [128],
+      targetMhz: 24,
+    });
+  }
+
+  if (["PY32F030", "PY32M020", "PY32M030", "PY32MD310", "PY32MD320"].includes(series)) {
+    return f030Graph(maxFreq);
   }
 
   if (["PY32F031", "PY32F040", "PY32F071", "PY32F072", "PY32M031", "PY32M070", "PY32MD410", "PY32MD420"].includes(series)) {
-    return f072Graph(maxFreq, usb);
+    return f072Graph(maxFreq, usb, {
+      lsc: ["PY32F031", "PY32M031", "PY32MD410", "PY32MD420"].includes(series),
+    });
   }
 
   if (series === "PY32F403") return f403Graph();
 
   // Keep a non-null editable main path for future Puya variants.
   if (maxFreq >= 72) return f072Graph(maxFreq, usb);
-  if (maxFreq >= 48) return f030Graph(maxFreq, { rtc: true });
-  return f030Graph(24, { rtc: true });
+  if (maxFreq >= 48) return f030Graph(maxFreq);
+  return noPllGraph({
+    reference: "Puya PY32F0 fallback · RCC",
+    maxFreq,
+    hsiChoices: F0_HSI_CHOICES,
+    hsiMhz: 24,
+    hsiMax: 24,
+    lptim: true,
+    rtc: true,
+    lse: true,
+    lsco: true,
+    rtcHseDivs: [128],
+  });
 }

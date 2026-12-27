@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { MHz, range, osc, out, mux, div, numDiv, numMul, add, base } from "../clock-profiles.mjs";
+import { MHz, range, osc, out, mux, div, mul, numDiv, numMul, add, base } from "../clock-profiles.mjs";
 
 export const vendor = "TI";
 
@@ -19,43 +19,279 @@ function frequency(value, fallback) {
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
+const MSP430_DIVIDERS = [1, 2, 4, 8];
+const MSP430_UCS_DIVIDERS = [1, 2, 4, 8, 16, 32];
+
 const MSP430 = {
   MSP430G2: {
-    reference: "TI MSP430x2xx Family User's Guide (SLAU144) · Basic Clock Module+ / FLL+",
-    hasFll: true, hasRefo: false, dividers: [1, 2, 4, 8], fllRefDividers: [1, 2, 4, 8],
-    defaultFreq: 16, hasXt2Pins: false,
+    reference: "TI MSP430F2xx/MSP430G2xx Family User's Guide (SLAU144K) · Basic Clock Module+ (no FLL)",
+    defaultFreq: 16,
   },
   MSP430F2: {
-    reference: "TI MSP430x2xx Family User's Guide (SLAU144) · Basic Clock Module+ / FLL+",
-    hasFll: true, hasRefo: false, dividers: [1, 2, 4, 8], fllRefDividers: [1, 2, 4, 8],
-    defaultFreq: 16, hasXt2Pins: part => /^MSP430F2618(?:-|$)/i.test(part),
+    reference: "TI MSP430F2xx/MSP430G2xx Family User's Guide (SLAU144K) · Basic Clock Module+ (no FLL)",
+    defaultFreq: 16,
   },
   MSP430AFE2: {
-    reference: "TI MSP430AFE2xx Family User's Guide · Basic Clock Module / FLL",
-    hasFll: true, hasRefo: false, dividers: [1, 2, 4, 8], fllRefDividers: [1, 2, 4, 8],
-    defaultFreq: 16, hasXt2Pins: true,
+    reference: "TI MSP430F2xx/MSP430G2xx Family User's Guide (SLAU144K) · Basic Clock Module+ (MSP430AFE2xx variation, no FLL)",
+    defaultFreq: 16,
   },
   MSP430F1: {
-    reference: "TI MSP430x1xx Family User's Guide (SLAU049) · Basic Clock Module",
-    hasFll: false, hasRefo: false, dividers: [1, 2, 4, 8], fllRefDividers: null,
-    defaultFreq: 8, hasXt2Pins: false,
+    reference: "TI MSP430x1xx Family User's Guide (SLAU049F) · Basic Clock Module (no FLL; XT2 absent on F11xx/F12xx)",
+    defaultFreq: 8,
   },
   MSP430F5: {
-    reference: "TI MSP430x5xx and MSP430x6xx Family User's Guide (SLAU208) · UCS / FLL",
-    hasFll: true, hasRefo: true, dividers: [1, 2, 4, 8, 16, 32, 64, 128], fllRefDividers: [1, 2, 4, 8, 12, 16],
-    defaultFreq: 25, hasXt2Pins: true,
+    reference: "TI MSP430x5xx and MSP430x6xx Family User's Guide (SLAU208Q) · Unified Clock System (UCS) / FLL",
+    defaultFreq: 25,
   },
   MSP430FR5: {
-    reference: "TI MSP430FR57xx Family User's Guide (SLAU272) · Clock System / FLL",
-    hasFll: true, hasRefo: true, dividers: [1, 2, 4, 8, 16, 32, 64, 128], fllRefDividers: [1, 2, 4, 8, 12, 16],
-    defaultFreq: 16, hasXt2Pins: false,
+    reference: "TI MSP430FR57xx Family User's Guide (SLAU272D) · Clock System (CS) / DCOFSEL (no FLL)",
+    defaultFreq: 16,
   },
   CC430: {
-    reference: "TI CC430 Family User's Guide · UCS / FLL",
-    hasFll: true, hasRefo: true, dividers: [1, 2, 4, 8, 16, 32, 64, 128], fllRefDividers: [1, 2, 4, 8, 12, 16],
-    defaultFreq: 25, hasXt2Pins: true,
+    reference: "TI CC430 Family User's Guide (SLAU259E) · Unified Clock System (UCS) / RF XT2 / FLL",
+    defaultFreq: 25,
   },
 };
+
+function addLfxt1(g, { id = "LFXT1", label, ranges, pins = "OSC_LSE" }) {
+  g.defaults.lfxt1_enabled = false;
+  g.defaults.lfxt1_khz = 32.768;
+  g.nodes[id] = {
+    ...osc(0.032768, label),
+    field: "lfxt1_enabled", tune: "lfxt1_khz", unit: 1000, pins, solve: true,
+    ranges, max: Math.max(...ranges.map(r => r[1])),
+  };
+}
+
+function addXt2(g, { minMHz, maxMHz, defaultMHz, label = "XT2 · high-frequency crystal" }) {
+  g.defaults.xt2_enabled = false;
+  g.defaults.xt2_mhz = defaultMHz;
+  g.nodes.XT2 = {
+    ...osc(defaultMHz, label),
+    field: "xt2_enabled", tune: "xt2_mhz", unit: MHz, pins: "OSC_HSE", solve: true,
+    ranges: [[minMHz * MHz, maxMHz * MHz]], max: maxMHz * MHz,
+  };
+}
+
+function addMsp430Dco(g, maxFreq, maxDcoMHz, label) {
+  const n = g.nodes;
+  const d = g.defaults;
+  n.DCO_BASE = solved(osc(1, "DCO · 1 MHz base"));
+  d.dco_khz = Math.round(maxFreq * 1000);
+  n.DCO = numMul("DCO_BASE", "dco_khz", label, 100, maxDcoMHz * 1000, {
+    scale: 1 / 1000, fit: true, step: 1, max: maxDcoMHz,
+  });
+  n.DCO.ranges = [[100 * 1000, maxDcoMHz * MHz]];
+}
+
+function addMsp430Usb(g) {
+  g.nodes.USB_PLL = solved(osc(48, "USB PLL · 48 MHz"));
+  g.nodes.PERIPH_USB = solved(out("USB_PLL", "USB FS", 48));
+  g.usb = "PERIPH_USB";
+}
+
+function msp430F1Graph(maxFreq, reference) {
+  const g = graphFor(reference, maxFreq);
+  const n = g.nodes;
+  const d = g.defaults;
+  addLfxt1(g, {
+    label: "LFXT1 · 32.768 kHz / 450 kHz–8 MHz",
+    ranges: [[32768, 32768], [450 * 1000, 8 * MHz]],
+  });
+  addMsp430Dco(g, maxFreq, 10,
+    "DCO · 8 RSEL ranges × 8 DCOx taps (≈10%/tap) · MODx 0–31/32 · 0.1–10 MHz (MCLK ≤8 MHz)");
+
+  d.aclk_div = 1;
+  n.ACLK_DIV = div("LFXT1", MSP430_DIVIDERS, "aclk_div", "ACLK divider · /1–/8", maxFreq);
+  n.ACLK = solved(out("ACLK_DIV", "ACLK", maxFreq));
+
+  d.smclk_source = "DCO";
+  n.SMCLK_MUX = mux(["DCO", "LFXT1"], "smclk_source", "SMCLK source", "DCO");
+  d.smclk_div = 1;
+  n.SMCLK_DIV = div("SMCLK_MUX", MSP430_DIVIDERS, "smclk_div", "SMCLK divider · /1–/8", maxFreq);
+  n.SMCLK = solved(out("SMCLK_DIV", "SMCLK", maxFreq));
+
+  d.mclk_source = "DCO";
+  n.MCLK_MUX = mux(["DCO", "LFXT1"], "mclk_source", "MCLK source", "DCO");
+  d.mclk_div = 1;
+  n.MCLK_DIV = div("MCLK_MUX", MSP430_DIVIDERS, "mclk_div", "MCLK divider · /1–/8", maxFreq);
+  n.MCLK = solved(out("MCLK_DIV", "MCLK", maxFreq));
+
+  g.system = "MCLK";
+  return g;
+}
+
+function msp430BcmPlusGraph(part, maxFreq, reference, series) {
+  const g = graphFor(reference, maxFreq);
+  const n = g.nodes;
+  const d = g.defaults;
+  const isAfe = series === "MSP430AFE2";
+  const isG22x0 = /^MSP430G22(?:10|30)/i.test(part);
+  const isF21x1 = /^MSP430F21\d1/i.test(part);
+  const lowFreqOnly = /^MSP430F20/i.test(part) || /^MSP430G2\d{2}[123]/i.test(part) || isG22x0;
+  const hasLfxt1 = !isAfe && !isG22x0;
+  const hasVlo = !isF21x1;
+  const hasXt2 = isAfe || (series === "MSP430F2" && /^MSP430F2618(?:-|$)/i.test(part));
+
+  if (hasVlo) n.VLO = solved(osc(0.012, "VLO · 12 kHz typical"));
+  if (hasLfxt1) {
+    addLfxt1(g, {
+      label: lowFreqOnly ? "LFXT1 · 32.768 kHz (LF-only)" : "LFXT1 · 32.768 kHz / 400 kHz–16 MHz",
+      ranges: lowFreqOnly
+        ? [[32768, 32768]]
+        : [[32768, 32768], [400 * 1000, maxFreq * MHz]],
+    });
+  }
+  if (hasXt2) {
+    addXt2(g, { minMHz: 0.4, maxMHz: 16, defaultMHz: Math.min(8, maxFreq), label: "XT2 · 0.4–16 MHz crystal" });
+  }
+  addMsp430Dco(g, maxFreq, 20,
+    "DCO · 16 RSEL ranges × 8 DCOx taps (≈10%/tap) · MODx 0–31/32 · 0.1–20 MHz (MCLK ≤16 MHz)");
+
+  const aclkInputs = [...(hasLfxt1 ? ["LFXT1"] : []), ...(hasVlo ? ["VLO"] : [])];
+  const aclkDefault = hasVlo ? "VLO" : "LFXT1";
+  d.aclk_div = 1;
+  if (aclkInputs.length > 1) {
+    d.aclk_source = aclkDefault;
+    n.ACLK_MUX = mux(aclkInputs, "aclk_source", "ACLK source", aclkDefault);
+    n.ACLK_DIV = div("ACLK_MUX", MSP430_DIVIDERS, "aclk_div", "ACLK divider · /1–/8", maxFreq);
+  } else {
+    n.ACLK_DIV = div(aclkInputs[0], MSP430_DIVIDERS, "aclk_div", "ACLK divider · /1–/8", maxFreq);
+  }
+  n.ACLK = solved(out("ACLK_DIV", "ACLK", maxFreq));
+
+  const coreInputs = ["DCO", ...(hasXt2 ? ["XT2"] : []), ...(hasLfxt1 ? ["LFXT1"] : []), ...(hasVlo ? ["VLO"] : [])];
+  d.smclk_source = "DCO";
+  n.SMCLK_MUX = mux(coreInputs, "smclk_source", "SMCLK source", "DCO");
+  d.smclk_div = 1;
+  n.SMCLK_DIV = div("SMCLK_MUX", MSP430_DIVIDERS, "smclk_div", "SMCLK divider · /1–/8", maxFreq);
+  n.SMCLK = solved(out("SMCLK_DIV", "SMCLK", maxFreq));
+
+  d.mclk_source = "DCO";
+  n.MCLK_MUX = mux(coreInputs, "mclk_source", "MCLK source", "DCO");
+  d.mclk_div = 1;
+  n.MCLK_DIV = div("MCLK_MUX", MSP430_DIVIDERS, "mclk_div", "MCLK divider · /1–/8", maxFreq);
+  n.MCLK = solved(out("MCLK_DIV", "MCLK", maxFreq));
+
+  g.system = "MCLK";
+  return g;
+}
+
+function msp430Fr5Graph(maxFreq, reference) {
+  const g = graphFor(reference, maxFreq);
+  const n = g.nodes;
+  const d = g.defaults;
+  n.VLO = solved(osc(0.01, "VLO · 10 kHz typical"));
+  addLfxt1(g, {
+    id: "XT1",
+    label: "XT1 · 32.768 kHz (LF mode; HF mode is device-specific)",
+    ranges: [[32768, 32768]],
+  });
+
+  const options = [
+    { key: "5.33", mhz: 5.33, id: "DCO_5P33" },
+    { key: "6.67", mhz: 6.67, id: "DCO_6P67" },
+    { key: "8", mhz: 8, id: "DCO_8" },
+    { key: "16", mhz: 16, id: "DCO_16" },
+  ].filter(option => option.mhz <= maxFreq + 0.01);
+  for (const option of options) {
+    n[option.id] = solved(osc(option.mhz, `DCOFSEL · ${option.key} MHz`));
+  }
+  const defaultOption = options.find(option => Math.abs(option.mhz - maxFreq) < 0.01) || options[options.length - 1];
+  d.dco_freq = defaultOption.key;
+  n.DCO_MUX = {
+    ...mux(options.map(option => option.id), "dco_freq", "DCOFSEL · 5.33 / 6.67 / 8 / 16 MHz (DCORSEL 0/1)", defaultOption.key),
+    keys: options.map(option => option.key), fallback: defaultOption.key,
+  };
+  n.DCO = solved(out("DCO_MUX", "DCOCLK", maxFreq));
+
+  const inputs = ["XT1", "VLO", "DCO"];
+  d.aclk_source = "VLO";
+  n.ACLK_MUX = mux(inputs, "aclk_source", "ACLK source", "VLO");
+  d.aclk_div = 1;
+  n.ACLK_DIV = div("ACLK_MUX", MSP430_UCS_DIVIDERS, "aclk_div", "ACLK divider · /1–/32", maxFreq);
+  n.ACLK = solved(out("ACLK_DIV", "ACLK", maxFreq));
+
+  d.smclk_source = "DCO";
+  n.SMCLK_MUX = mux(inputs, "smclk_source", "SMCLK source", "DCO");
+  d.smclk_div = 1;
+  n.SMCLK_DIV = div("SMCLK_MUX", MSP430_UCS_DIVIDERS, "smclk_div", "SMCLK divider · /1–/32", maxFreq);
+  n.SMCLK = solved(out("SMCLK_DIV", "SMCLK", maxFreq));
+
+  d.mclk_source = "DCO";
+  n.MCLK_MUX = mux(inputs, "mclk_source", "MCLK source", "DCO");
+  d.mclk_div = 1;
+  n.MCLK_DIV = div("MCLK_MUX", MSP430_UCS_DIVIDERS, "mclk_div", "MCLK divider · /1–/32", maxFreq);
+  n.MCLK = solved(out("MCLK_DIV", "MCLK", maxFreq));
+
+  g.system = "MCLK";
+  return g;
+}
+
+function msp430UcsGraph(series, maxFreq, reference) {
+  const isCc430 = series === "CC430";
+  const refoHz = 32768;
+  const multiplier = Math.max(2, Math.min(1024, Math.floor((maxFreq * MHz) / refoHz)));
+  const defaultTarget = (multiplier * refoHz) / MHz;
+  const g = graphFor(reference, defaultTarget);
+  const n = g.nodes;
+  const d = g.defaults;
+
+  n.VLO = solved(osc(0.01, "VLO · 10 kHz typical"));
+  n.REFO = solved(osc(0.032768, "REFO · 32.768 kHz"));
+  addLfxt1(g, {
+    id: "XT1",
+    label: "XT1 · 32.768 kHz (LF mode; HF availability is device-specific)",
+    ranges: [[32768, 32768]],
+  });
+
+  let xt2Id = "XT2";
+  if (isCc430) {
+    xt2Id = "RF_XT2";
+    d.xt2_enabled = false;
+    n.RF_XT2 = {
+      ...osc(26, "RF XT2 · 26 MHz (RF_XIN/RF_XOUT)"),
+      field: "xt2_enabled", solve: true, ranges: [[26 * MHz, 26 * MHz]], max: 26 * MHz,
+    };
+  } else {
+    addXt2(g, { minMHz: 4, maxMHz: 32, defaultMHz: Math.min(8, maxFreq), label: "XT2 · 4–32 MHz crystal" });
+  }
+
+  d.fll_ref_source = "REFO";
+  n.FLL_REF_MUX = mux(["XT1", "REFO", xt2Id], "fll_ref_source", "FLLREFCLK source · XT1 / REFO / XT2", "REFO");
+  d.fll_ref_div = 1;
+  n.FLL_REF_DIV = div("FLL_REF_MUX", [1, 2, 4, 8, 12, 16], "fll_ref_div", "FLLREFDIV · /1, /2, /4, /8, /12, /16", 32);
+  d.fll_multiplier = multiplier;
+  n.FLL_MUL = numMul("FLL_REF_DIV", "fll_multiplier", "FLL ×(N+1) · FLLN 0→1, step 1 (2–1024)", 2, 1024, {
+    fit: true, step: 1, max: maxFreq,
+  });
+  n.DCOCLKDIV = solved(out("FLL_MUL", "DCOCLKDIV", maxFreq));
+  d.fll_d = 1;
+  n.DCOCLK = mul("FLL_MUL", [1, 2, 4, 8, 16, 32], "fll_d",
+    "FLLD · DCOCLK = D × DCOCLKDIV · DCO 32 taps ≈8%/tap", maxFreq);
+
+  const inputs = ["XT1", "VLO", "REFO", "DCOCLK", "DCOCLKDIV", xt2Id];
+  d.aclk_source = "VLO";
+  n.ACLK_MUX = mux(inputs, "aclk_source", "ACLK source", "VLO");
+  d.aclk_div = 1;
+  n.ACLK_DIV = div("ACLK_MUX", MSP430_UCS_DIVIDERS, "aclk_div", "ACLK divider · /1–/32", maxFreq);
+  n.ACLK = solved(out("ACLK_DIV", "ACLK", maxFreq));
+
+  d.smclk_source = "DCOCLKDIV";
+  n.SMCLK_MUX = mux(inputs, "smclk_source", "SMCLK source", "DCOCLKDIV");
+  d.smclk_div = 1;
+  n.SMCLK_DIV = div("SMCLK_MUX", MSP430_UCS_DIVIDERS, "smclk_div", "SMCLK divider · /1–/32", maxFreq);
+  n.SMCLK = solved(out("SMCLK_DIV", "SMCLK", maxFreq));
+
+  d.mclk_source = "DCOCLKDIV";
+  n.MCLK_MUX = mux(inputs, "mclk_source", "MCLK source", "DCOCLKDIV");
+  d.mclk_div = 1;
+  n.MCLK_DIV = div("MCLK_MUX", MSP430_UCS_DIVIDERS, "mclk_div", "MCLK divider · /1–/32", maxFreq);
+  n.MCLK = solved(out("MCLK_DIV", "MCLK", maxFreq));
+
+  g.system = "MCLK";
+  return g;
+}
 
 function msp430Graph(row, ctx, alternateSeries) {
   const part = String(ctx.part || row.part_number || row.internal_mcu || "").toUpperCase();
@@ -63,83 +299,12 @@ function msp430Graph(row, ctx, alternateSeries) {
   const series = MSP430[rawSeries] ? rawSeries : "MSP430F2";
   const cfg = MSP430[series];
   const maxFreq = frequency(ctx.maxFreq ?? row.max_freq_mhz, cfg.defaultFreq);
-  const g = graphFor(cfg.reference, maxFreq);
-  const n = g.nodes, d = g.defaults;
-  const hasXt2Pins = typeof cfg.hasXt2Pins === "function" ? cfg.hasXt2Pins(part) : cfg.hasXt2Pins;
-
-  d.lfxt1_enabled = false;
-  d.lfxt1_khz = 32.768;
-  n.VLO = solved(osc(0.01, "VLO · 10 kHz"));
-  n.LFXT1 = {
-    ...osc(0.032768, "LFXT1 · 32.768 kHz"),
-    field: "lfxt1_enabled", tune: "lfxt1_khz", unit: 1000, pins: "OSC_LSE", solve: true,
-    ranges: [[32768, 32768], [4 * MHz, maxFreq * MHz]],
-    max: maxFreq * MHz,
-  };
-
-  const xt2Default = Math.min(8, maxFreq);
-  d.xt2_enabled = false;
-  d.xt2_mhz = xt2Default;
-  n.XT2 = {
-    ...osc(xt2Default, "XT2 · high-frequency crystal"),
-    field: "xt2_enabled", tune: "xt2_mhz", unit: MHz, solve: true,
-    ranges: [[1 * MHz, maxFreq * MHz]],
-    max: maxFreq * MHz,
-    ...(hasXt2Pins ? { pins: "OSC_HSE" } : {}),
-  };
-
-  n.DCO_BASE = solved(osc(1, "DCO · 1 MHz reference"));
-  const dcoMaxKHz = Math.max(1, Math.round(maxFreq * 1000));
-  d.dco_khz = dcoMaxKHz;
-  n.DCO = numMul("DCO_BASE", "dco_khz", "DCO · tunable kHz", 1, dcoMaxKHz, {
-    scale: 1 / 1000, fit: true, step: 1, max: maxFreq,
-  });
-
-  if (cfg.hasRefo) {
-    n.REFO = solved(osc(0.032768, "REFO · 32.768 kHz"));
-  }
-
-  if (cfg.hasFll) {
-    const fllInputs = ["LFXT1", "VLO", ...(cfg.hasRefo ? ["REFO"] : []), "XT2"];
-    n.FLL_REF_MUX = mux(fllInputs, "fll_ref_source", "FLL reference", "VLO");
-    d.fll_ref_source = "VLO";
-    n.FLL_REF_DIV = div("FLL_REF_MUX", cfg.fllRefDividers, "fll_ref_div", "FLL reference divider", maxFreq);
-    d.fll_ref_div = 1;
-    d.fll_multiplier = Math.max(1, Math.round(maxFreq * 100));
-    n.FLL_MUL = numMul("FLL_REF_DIV", "fll_multiplier", "FLL ×N", 1, 4096, {
-      fit: true, step: 1, max: maxFreq,
-    });
-    n.FLL = solved(out("FLL_MUL", "FLL", maxFreq));
-  }
-
-  const aclkInputs = ["VLO", "LFXT1", ...(cfg.hasRefo ? ["REFO"] : [])];
-  n.ACLK_MUX = mux(aclkInputs, "aclk_source", "ACLK source", "VLO");
-  d.aclk_source = "VLO";
-  n.ACLK_DIV = div("ACLK_MUX", cfg.dividers, "aclk_div", "ACLK divider", 0.05);
-  d.aclk_div = 1;
-  n.ACLK = solved(out("ACLK_DIV", "ACLK", 0.05));
-
-  const smclkInputs = ["DCO", ...(cfg.hasFll ? ["FLL"] : []), "LFXT1", "XT2"];
-  n.SMCLK_MUX = mux(smclkInputs, "smclk_source", "SMCLK source", "DCO");
-  d.smclk_source = "DCO";
-  n.SMCLK_DIV = div("SMCLK_MUX", cfg.dividers, "smclk_div", "SMCLK divider", maxFreq);
-  d.smclk_div = 1;
-  n.SMCLK = solved(out("SMCLK_DIV", "SMCLK", maxFreq));
-
-  const mclkInputs = ["DCO", ...(cfg.hasFll ? ["FLL"] : []), "LFXT1", "XT2", "VLO", ...(cfg.hasRefo ? ["REFO"] : [])];
-  n.MCLK_MUX = mux(mclkInputs, "mclk_source", "MCLK source", "DCO");
-  d.mclk_source = "DCO";
-  n.MCLK_DIV = div("MCLK_MUX", cfg.dividers, "mclk_div", "MCLK divider", maxFreq);
-  d.mclk_div = 1;
-  n.MCLK = solved(out("MCLK_DIV", "MCLK", maxFreq));
-
-  if (ctx.usb || ctx.usbHs) {
-    n.USB_PLL = solved(osc(48, "USB PLL · 48 MHz"));
-    n.PERIPH_USB = solved(out("USB_PLL", "USB FS", 48));
-    g.usb = "PERIPH_USB";
-  }
-
-  g.system = "MCLK";
+  let g;
+  if (series === "MSP430F1") g = msp430F1Graph(maxFreq, cfg.reference);
+  else if (series === "MSP430FR5") g = msp430Fr5Graph(maxFreq, cfg.reference);
+  else if (series === "MSP430F5" || series === "CC430") g = msp430UcsGraph(series, maxFreq, cfg.reference);
+  else g = msp430BcmPlusGraph(part, maxFreq, cfg.reference, series);
+  if (ctx.usb || ctx.usbHs) addMsp430Usb(g);
   return g;
 }
 
@@ -153,16 +318,22 @@ const MSPM0_SERIES = {
 
 function mspm0DefaultVersion(part, series) {
   const p = String(part || "").toUpperCase();
-  if (series === "MSPM0C" || series === "MSPS003") return "c110x";
+  if (series === "MSPM0C" || series === "MSPS003") return /^MSPM0C110[56]/.test(p) ? "c1105_c1106" : "c110x";
   if (series === "MSPM0H") return "h321x";
   if (series === "MSPM0L") return /^MSPM0L(?:110|130|134)/.test(p) ? "l110x_l130x_l134x" : "l122x_l222x";
-  if (series === "MSPM0G") return /^MSPM0G(?:151|351)/.test(p) ? "g351x_g151x" : "g350x_g310x_g150x_g110x";
+  if (series === "MSPM0G") {
+    if (/^MSPM0G5187/.test(p)) return "g518x";
+    return /^MSPM0G(?:151|351)/.test(p) ? "g351x_g151x" : "g350x_g310x_g150x_g110x";
+  }
   return MSPM0_SERIES[series]?.version || "g350x_g310x_g150x_g110x";
 }
 
 function mspm0FallbackSignals(version) {
   const v = String(version || "").toLowerCase();
   if (v.includes("l110") || v.includes("l130") || v.includes("l134")) return new Set();
+  if (v.includes("c1105") || v.includes("c1106")) {
+    return new Set(["CLK_OUT", "HFCLKIN", "HFXIN", "HFXOUT", "LFCLKIN", "LFXIN", "LFXOUT", "ROSC"]);
+  }
   if (v.includes("c110")) return new Set(["CLK_OUT", "HFCLKIN", "LFCLKIN", "ROSC"]);
   return new Set(["CLK_OUT", "HFCLKIN", "HFXIN", "LFCLKIN", "LFXIN", "ROSC"]);
 }
@@ -206,7 +377,12 @@ function mspm0Meta(ctx, part, series) {
   }
 
   const sysctl = json?.peripherals?.SYSCTL;
-  const version = String(sysctl?.version || fallbackVersion);
+  let version = String(sysctl?.version || fallbackVersion);
+  // The local mspm0-data snapshot still labels C1105/C1106 and G5187 with
+  // neighboring SYSCTL variants; the official TI SDK headers have dedicated
+  // register sets for these parts.
+  if (/^MSPM0C110[56]/.test(part)) version = "c1105_c1106";
+  if (/^MSPM0G5187/.test(part)) version = "g518x";
   const manual = json?.reference_manual_url || fallbackManual;
   let signals = new Set();
   if (Array.isArray(sysctl?.pins)) {
@@ -221,29 +397,44 @@ function mspm0Meta(ctx, part, series) {
 function mspm0Capabilities(version, series, maxFreq, signals) {
   const v = String(version || "").toLowerCase();
   const has = signal => signals.has(signal);
-  const isC = v.includes("c110");
+  const isC1105 = v.includes("c1105") || v.includes("c1106");
+  const isC = v.includes("c110") && !isC1105;
   const isL110 = v.includes("l110") || v.includes("l130") || v.includes("l134");
   const isLP = v.includes("l122") || v.includes("l222") || v.includes("h321");
   const isG = v.includes("g350") || v.includes("g310") || v.includes("g150") || v.includes("g110") ||
-    v.includes("g351") || v.includes("g151");
+    v.includes("g351") || v.includes("g151") || v.includes("g518");
+  const is5187 = v.includes("g518");
+
+  if (isC1105) {
+    const hasHfxt = has("HFXIN");
+    const hasHfclkIn = has("HFCLKIN");
+    const hasHfclk = hasHfxt || hasHfclkIn;
+    return {
+      hasHfxt, hasLfxt: has("LFXIN"), hasLfclkIn: has("LFCLKIN"),
+      hasHfclkIn, hasHfclk, hasHsclk: hasHfclk,
+      hasPll: false, hasUsbFll: false, hasUdiv: false, udivValues: null,
+      hasMfpclk: true, mfpclkFromHfclk: true, hasMfclk: true,
+      hfxtMax: 48, hfclkMax: 48,
+    };
+  }
 
   if (isC || series === "MSPM0C" || series === "MSPS003") {
     const hasHfclkIn = has("HFCLKIN");
     return {
       hasHfxt: false, hasLfxt: false, hasLfclkIn: has("LFCLKIN"),
       hasHfclkIn, hasHfclk: hasHfclkIn, hasHsclk: hasHfclkIn,
-      hasPll: false, hasUdiv: false, udivValues: null,
-      hasMfpclk: true, hasMfclk: true,
+      hasPll: false, hasUsbFll: false, hasUdiv: false, udivValues: null,
+      hasMfpclk: true, mfpclkFromHfclk: false, hasMfclk: true,
       hfxtMax: 0, hfclkMax: maxFreq,
     };
   }
 
-  if (isL110 || series === "MSPM0L" && /^MSPM0L(?:110|130|134)/.test(String(series))) {
+  if (isL110) {
     return {
       hasHfxt: false, hasLfxt: false, hasLfclkIn: false,
       hasHfclkIn: false, hasHfclk: false, hasHsclk: false,
-      hasPll: false, hasUdiv: false, udivValues: null,
-      hasMfpclk: false, hasMfclk: true,
+      hasPll: false, hasUsbFll: false, hasUdiv: false, udivValues: null,
+      hasMfpclk: true, mfpclkFromHfclk: false, hasMfclk: true,
       hfxtMax: 0, hfclkMax: maxFreq,
     };
   }
@@ -255,8 +446,8 @@ function mspm0Capabilities(version, series, maxFreq, signals) {
     return {
       hasHfxt, hasLfxt: has("LFXIN"), hasLfclkIn: has("LFCLKIN"),
       hasHfclkIn, hasHfclk, hasHsclk: hasHfclk,
-      hasPll: false, hasUdiv: false, udivValues: null,
-      hasMfpclk: true, hasMfclk: true,
+      hasPll: false, hasUsbFll: false, hasUdiv: false, udivValues: null,
+      hasMfpclk: true, mfpclkFromHfclk: true, hasMfclk: true,
       hfxtMax: Math.min(maxFreq, 32), hfclkMax: maxFreq,
     };
   }
@@ -264,12 +455,12 @@ function mspm0Capabilities(version, series, maxFreq, signals) {
   const hasHfxt = has("HFXIN");
   const hasHfclkIn = has("HFCLKIN");
   const hasHfclk = hasHfxt || hasHfclkIn;
-  const is351 = v.includes("g351") || v.includes("g151");
+  const is351 = v.includes("g351") || v.includes("g151") || is5187;
   return {
     hasHfxt, hasLfxt: has("LFXIN"), hasLfclkIn: has("LFCLKIN"),
     hasHfclkIn, hasHfclk, hasHsclk: hasHfclk,
-    hasPll: true, hasUdiv: true, udivValues: is351 ? [1, 2] : [1, 2, 3],
-    hasMfpclk: true, hasMfclk: true,
+    hasPll: true, hasUsbFll: is5187, hasUdiv: true, udivValues: is351 ? [1, 2] : [1, 2, 3],
+    hasMfpclk: true, mfpclkFromHfclk: true, hasMfclk: true,
     hfxtMax: Math.min(maxFreq, 48), hfclkMax: Math.min(maxFreq, 48),
   };
 }
@@ -389,15 +580,19 @@ function mspm0Graph(row, ctx, alternateSeries) {
     n.SYSPLL = solved(out("SYSPLL_OUT_MUX", "SYSPLL", maxFreq));
   }
 
+  if (caps.hasUsbFll) {
+    n.USBFLL = solved(osc(48, "USBFLL · 48 MHz USB clock (SOF/LFXT reference)"));
+  }
+
   if (caps.hasPll) {
-    const hsInputs = ["SYSPLL", ...(caps.hasHfclk ? ["HFCLK"] : [])];
+    const hsInputs = ["SYSPLL", ...(caps.hasHfclk ? ["HFCLK"] : []), ...(caps.hasUsbFll ? ["USBFLL"] : [])];
     if (hsInputs.length === 1) {
       n.HSCLK = solved(out("SYSPLL", "HSCLK", maxFreq));
     } else {
       d.hsclk_source = "SYSPLL";
       n.HSCLK_MUX = {
         ...mux(hsInputs, "hsclk_source", "HSCLK source", "SYSPLL"),
-        keys: ["SYSPLL", "HFCLK"], fallback: "SYSPLL",
+        keys: hsInputs, fallback: "SYSPLL",
       };
       n.HSCLK = solved(out("HSCLK_MUX", "HSCLK", maxFreq));
     }
@@ -407,23 +602,33 @@ function mspm0Graph(row, ctx, alternateSeries) {
 
   if (caps.hasMfclk) {
     d.mfclk_enabled = true;
-    n.MFCLK_4M = solved(osc(4, "MFCLK · 4 MHz source"));
+    n.MFCLK_4M = solved(osc(4, "MFCLK · 4 MHz from SYSOSC"));
     n.MFCLK = {
-      kind: "gate", inputs: ["MFCLK_4M"], field: "mfclk_enabled", label: "MFCLK · 4 MHz",
-      max: 4 * MHz, solve: true,
+      kind: "gate", inputs: ["MFCLK_4M"], field: "mfclk_enabled",
+      label: "MFCLK · 4 MHz (MDIV=/1; non-SYSOSC MCLK >=32 MHz)", max: 4 * MHz, solve: true,
     };
   }
 
-  if (caps.hasMfpclk && caps.hasHfclk) {
-    const mfpMax = Math.max(32, maxFreq);
-    d.hfclk4mfpclk_div = 1;
-    n.HFCLK_TO_MFPCLK = div("HFCLK", range(1, 16), "hfclk4mfpclk_div", "HFCLK → MFPCLK", mfpMax);
-    d.mfpclk_source = "SYSOSC";
-    n.MFPCLK_MUX = {
-      ...mux(["SYSOSC_SEL", "HFCLK_TO_MFPCLK"], "mfpclk_source", "MFPCLK source", "SYSOSC"),
-      keys: ["SYSOSC", "HFCLK"], fallback: "SYSOSC",
-    };
-    n.MFPCLK = solved(out("MFPCLK_MUX", "MFPCLK", mfpMax));
+  if (caps.hasMfpclk) {
+    if (caps.mfpclkFromHfclk && caps.hasHfclk) {
+      const mfpMax = caps.hfclkMax;
+      n.MFPCLK_SYSOSC = solved(osc(4, "MFPCLK · 4 MHz from SYSOSC"));
+      d.hfclk4mfpclk_div = 1;
+      n.HFCLK_TO_MFPCLK = div("HFCLK", range(1, 16), "hfclk4mfpclk_div", "HFCLK → MFPCLK ÷1–/16", mfpMax);
+      d.mfpclk_source = "SYSOSC";
+      n.MFPCLK_MUX = {
+        ...mux(["MFPCLK_SYSOSC", "HFCLK_TO_MFPCLK"], "mfpclk_source", "MFPCLK source", "SYSOSC"),
+        keys: ["SYSOSC", "HFCLK"], fallback: "SYSOSC",
+      };
+      n.MFPCLK = solved(out("MFPCLK_MUX", "MFPCLK", mfpMax));
+    } else {
+      d.mfpclk_enabled = true;
+      n.MFPCLK_4M = solved(osc(4, "MFPCLK · 4 MHz fixed"));
+      n.MFPCLK = {
+        kind: "gate", inputs: ["MFPCLK_4M"], field: "mfpclk_enabled",
+        label: "MFPCLK · 4 MHz fixed", max: 4 * MHz, solve: true,
+      };
+    }
   }
 
   const mclkInputs = ["SYSOSC_SEL", ...(caps.hasHsclk ? ["HSCLK"] : []), "LFCLK"];
@@ -448,8 +653,12 @@ function mspm0Graph(row, ctx, alternateSeries) {
   }
 
   if (ctx.usb || ctx.usbHs) {
-    n.USB_PLL = solved(osc(48, "USB FLL · 48 MHz"));
-    n.PERIPH_USB = solved(out("USB_PLL", "USB FS", 48));
+    if (caps.hasUsbFll) {
+      n.PERIPH_USB = solved(out("USBFLL", "USB FS", 48));
+    } else {
+      n.USB_PLL = solved(osc(48, "USB FLL · 48 MHz"));
+      n.PERIPH_USB = solved(out("USB_PLL", "USB FS", 48));
+    }
     g.usb = "PERIPH_USB";
   }
 

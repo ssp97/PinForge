@@ -7,6 +7,7 @@ import {
   div,
   numDiv,
   numMul,
+  add,
   base,
 } from "../clock-profiles.mjs";
 
@@ -16,6 +17,7 @@ const APB_SMALL = [1, 2, 4, 8, 16];
 const APB_WIDE = [1, 2, 4, 8, 16, 32];
 const HCLK_DIVS = [1, 2, 4, 8, 16, 32];
 const PLL_OUT = [1, 2, 4];
+const DIVS_16 = Array.from({ length: 16 }, (_, i) => i + 1);
 
 function referenceFor(series, note = "") {
   const trm = `Nuvoton ${series} Series TRM · Clock Controller (CLK) chapter`;
@@ -768,6 +770,414 @@ function buildM480(series, maxFreq, target, usb = true, usbHs = false) {
   });
 }
 
+function addFracPll(g, cfg) {
+  const n = g.nodes;
+  const d = g.defaults;
+  const id = cfg.id;
+  const p = id.toLowerCase();
+  const label = cfg.label || id;
+  const sourceField = cfg.sourceField || `${p}_source`;
+  const nrField = cfg.nrField || `${p}_indiv`;
+  const nfField = cfg.nfField || `${p}_fbdiv`;
+  const fracField = cfg.fracField || `${p}_frdiv`;
+  const outField = cfg.outField || `${p}_outdiv`;
+  const outMin = cfg.outMin ?? 36;
+  const outMax = cfg.outMax ?? 500;
+  const vcoMin = cfg.vcoMin ?? 144;
+  const vcoMax = cfg.vcoMax ?? 500;
+
+  n[`${id}_SRC`] = mux(cfg.sources, sourceField, `${label} clock source`, cfg.source);
+  d[sourceField] = cfg.source;
+
+  n[`${id}_INDIV`] = numDiv(
+    `${id}_SRC`,
+    nrField,
+    `${label} · INDIV / NR`,
+    0,
+    31,
+    { fit: true, scale: 1, offset: 1 },
+  );
+  d[nrField] = cfg.nr;
+  n[`${id}_INDIV`].ranges = bounds(4, 8);
+
+  n[`${id}_FBDIV`] = numMul(
+    `${id}_INDIV`,
+    nfField,
+    `${label} · FBDIV / NF`,
+    cfg.nfMin ?? 10,
+    cfg.nfMax ?? 253,
+    { fit: true, scale: 2, offset: 4 },
+  );
+  d[nfField] = cfg.nf;
+
+  n[`${id}_FRAC`] = numMul(
+    `${id}_INDIV`,
+    fracField,
+    `${label} · FRDIV / 2048`,
+    0,
+    4095,
+    { fit: true, fit_fine: true, scale: 1 / 2048, offset: 0 },
+  );
+  d[fracField] = cfg.frac ?? 0;
+
+  n[`${id}_VCO`] = add([`${id}_FBDIV`, `${id}_FRAC`], `${label} · FVCO`);
+  n[`${id}_VCO`].ranges = bounds(vcoMin, vcoMax);
+  n[`${id}_VCO`].max = vcoMax * MHz;
+
+  n[`${id}_OUTDIV`] = div(
+    `${id}_VCO`,
+    cfg.outValues ?? PLL_OUT,
+    outField,
+    `${label} · OUTDIV / NO`,
+    outMax,
+  );
+  d[outField] = cfg.out;
+  n[`${id}_OUTDIV`].ranges = bounds(outMin, outMax);
+
+  n[id] = out(`${id}_OUTDIV`, label, outMax);
+  n[id].ranges = bounds(outMin, outMax);
+  return id;
+}
+
+function buildM460(series, maxFreq, usb = false, usbHs = false) {
+  const g = fresh(
+    series,
+    200,
+    "OpenNuvoton/m460bsp and NuMicro M4 DFP 1.0.3 M460 clk.c / clk.h / clk_reg.h / system_m460.c; PLL = FIN × 2 × NF / (NR × NO), HCLKDIV = HCLKDIV + 1, APB = 1/2/4/8/16; M460 DFP also defines PLLFN fractional auxiliary PLL",
+  );
+  const n = g.nodes;
+  const d = g.defaults;
+
+  addSources(g, {
+    hirc: 12,
+    hirc48: true,
+    hxt: 12,
+    hxtMin: 4,
+    hxtMax: 24,
+    hxtEnabled: true,
+    lircKhz: 10,
+  });
+
+  addPll(g, {
+    id: "PLL",
+    sources: ["HXT", "HIRC"],
+    source: "HXT",
+    nrMin: 0,
+    nrMax: 31,
+    nrOffset: 1,
+    nr: 2,
+    nfMin: 0,
+    nfMax: 511,
+    nfScale: 2,
+    nfOffset: 4,
+    nf: 23,
+    outValues: PLL_OUT,
+    out: 1,
+    vcoMin: 200,
+    vcoMax: 500,
+  });
+  n.PLL_INDIV.ranges = bounds(4, 8);
+  n.PLL_OUTDIV.ranges = bounds(50, 500);
+  n.PLL_OUTDIV.max = 500 * MHz;
+  n.PLL.ranges = bounds(50, 500);
+  n.PLL.max = 500 * MHz;
+
+  addPll(g, {
+    id: "PLLFN",
+    label: "PLLFN",
+    sources: ["HXT", "HIRC"],
+    source: "HXT",
+    nrMin: 0,
+    nrMax: 31,
+    nrOffset: 1,
+    nr: 1,
+    nfMin: 10,
+    nfMax: 253,
+    nfScale: 2,
+    nfOffset: 4,
+    nf: 30,
+    outValues: PLL_OUT,
+    out: 2,
+    vcoMin: 200,
+    vcoMax: 500,
+  });
+  n.PLLFN_INDIV.ranges = bounds(1, 8);
+  delete n.PLLFN_FBDIV.ranges;
+  n.PLLFN_FRAC = numMul(
+    "PLLFN_INDIV",
+    "pllfn_frdiv",
+    "PLLFN · FRDIV / 2048",
+    0,
+    4095,
+    { fit: true, fit_fine: true, scale: 1 / 2048, offset: 0 },
+  );
+  d.pllfn_frdiv = 0;
+  n.PLLFN_VCO = add(["PLLFN_FBDIV", "PLLFN_FRAC"], "PLLFN · FVCO");
+  n.PLLFN_VCO.ranges = bounds(200, 500);
+  n.PLLFN_VCO.max = 500 * MHz;
+  n.PLLFN_OUTDIV.inputs = ["PLLFN_VCO"];
+  n.PLLFN_OUTDIV.ranges = bounds(50, 500);
+  n.PLLFN_OUTDIV.max = 500 * MHz;
+  n.PLLFN.ranges = bounds(50, 500);
+  n.PLLFN.max = 500 * MHz;
+
+  n.CLKSEL = mux(["HXT", "LXT", "PLL", "LIRC", "HIRC"], "sysclk_source", "HCLK clock source (HCLKSEL)", "PLL");
+  d.sysclk_source = "PLL";
+  n.HCLK = div("CLKSEL", DIVS_16, "hclk_div", "HCLK · AHB clock", 200);
+  d.hclk_div = 1;
+  n.CORE = out("HCLK", "CPU · DMA", 200);
+  n.APB0 = div("HCLK", APB_SMALL, "apb0_div", "APB0 · PCLK0", 100);
+  d.apb0_div = 2;
+  n.APB1 = div("HCLK", APB_SMALL, "apb1_div", "APB1 · PCLK1", 100);
+  d.apb1_div = 2;
+  n.APB0_TIM = { ...out("APB0", "APB0 timers"), kind: "timer" };
+  n.APB1_TIM = { ...out("APB1", "APB1 timers"), kind: "timer" };
+  g.system = "HCLK";
+
+  if (usb) {
+    n.PLL_DIV2 = div("PLL", [2], null, "PLL ÷ 2 · USB source");
+    addUsb(g, {
+      sources: ["HIRC48", "PLL_DIV2"],
+      defaultSource: "HIRC48",
+      divisors: DIVS_16,
+      defaultDiv: 1,
+      usbHs,
+    });
+  }
+  return g;
+}
+
+function buildM333(series, maxFreq, usb = false, usbHs = false) {
+  const familyBasis = ["M3333", "M3334", "M33BU"].includes(series)
+    ? "m3331 DFP/BSP family structure mapped to this catalog series; independent Nuvoton BSP for this exact series was not found"
+    : "m3331 DFP/BSP";
+  const g = standardGraph({
+    series,
+    maxFreq,
+    target: 180,
+    hirc: 48,
+    hircDiv4: true,
+    hxt: 12,
+    hxtEnabled: true,
+    lircKhz: 38.4,
+    pllSources: ["HXT", "HIRC_DIV4"],
+    pllSource: "HXT",
+    nrMin: 0,
+    nrMax: 31,
+    nrOffset: 1,
+    nrRaw: 2,
+    nfMin: 10,
+    nfMax: 253,
+    nfScale: 2,
+    nfOffset: 4,
+    nfRaw: 43,
+    outDefault: 2,
+    pllOut: 180,
+    hclkDiv: 1,
+    hclkValues: DIVS_16,
+    vcoMin: 200,
+    vcoMax: 500,
+    apbMax: 90,
+    apbValues: APB_SMALL,
+    clkSources: ["HXT", "LXT", "PLL", "LIRC", "HIRC"],
+    note: `OpenNuvoton/m3331bsp and NuMicro M33 DFP 1.0.7 ${familyBasis} clk.c / clk.h / clk_reg.h; PLL = FIN × 2 × NF / (NR × NO); M333x HSUSB uses gated HIRC 48 MHz and has no USBSEL/USBDIV register in m3331 clk_reg.h`,
+  });
+  g.nodes.PLL_INDIV.ranges = bounds(1, 8);
+  g.nodes.PLL_OUTDIV.ranges = bounds(50, 500);
+  g.nodes.PLL_OUTDIV.max = 500 * MHz;
+  g.nodes.PLL.ranges = bounds(50, 500);
+  g.nodes.PLL.max = 500 * MHz;
+
+  if (usb) {
+    g.nodes.HSUSB_CLK = {
+      kind: "gate",
+      inputs: ["HIRC"],
+      field: "hsusb_clk_en",
+      label: "HSUSB PHY · gated HIRC 48 MHz (no USBSEL/USBDIV)",
+      solve: true,
+    };
+    g.defaults.hsusb_clk_en = true;
+    g.nodes.PERIPH_USB = out("HSUSB_CLK", usbHs ? "USB HS · 48 MHz" : "USB · 48 MHz", 48);
+    g.usb = "PERIPH_USB";
+  }
+  return g;
+}
+
+function buildM3351(series, maxFreq, usb = false, usbHs = false) {
+  const g = standardGraph({
+    series,
+    maxFreq,
+    target: 180,
+    hirc: 48,
+    hircDiv4: true,
+    hxt: 12,
+    hxtEnabled: true,
+    lircKhz: 38.4,
+    pllSources: ["HXT", "HIRC_DIV4"],
+    pllSource: "HXT",
+    nrMin: 0,
+    nrMax: 31,
+    nrOffset: 1,
+    nrRaw: 1,
+    nfMin: 10,
+    nfMax: 253,
+    nfScale: 2,
+    nfOffset: 4,
+    nfRaw: 13,
+    outDefault: 1,
+    pllOut: 180,
+    hclkDiv: 1,
+    hclkValues: DIVS_16,
+    vcoMin: 120,
+    vcoMax: 320,
+    apbMax: 90,
+    apbValues: APB_SMALL,
+    clkSources: ["HXT", "LXT", "PLL", "LIRC", "HIRC"],
+    usb,
+    usbHs,
+    usbSource: "HIRC",
+    usbSources: ["HIRC", "PLL"],
+    usbDivValues: DIVS_16,
+    usbDivDefault: 1,
+    note: "NuMicro M33 DFP 1.0.7 M3351 clk.c / clk.h / clk_reg.h / system_M3351.c; PLL = FIN × 2 × NF / (NR × NO); CLK_EnablePLL supports 30..320 MHz while CLK_SetCoreClock helper clamps 30..144 MHz, conflicting with catalog 180 MHz",
+  });
+  g.nodes.PLL_INDIV.ranges = bounds(1, 8);
+  g.nodes.PLL_OUTDIV.ranges = bounds(30, 320);
+  g.nodes.PLL_OUTDIV.max = 320 * MHz;
+  g.nodes.PLL.ranges = bounds(30, 320);
+  g.nodes.PLL.max = 320 * MHz;
+  return g;
+}
+
+function buildM55(series, maxFreq, usb = false, usbHs = false) {
+  const g = fresh(
+    series,
+    220,
+    "OpenNuvoton/M55M1BSP and NuMicro M55 DFP 3.1.6 M55M1/M5531 clk.c / clk.h / clk_reg.h / system_M55M1.c; HXT 24 MHz, SCLK = source/(SCLKDIV+1), APLL = FIN/INDIV × 2 × (NF + FRDIV/2048) / NO, HCLK0/HCLK1 = SCLK, HCLK2/PCLK divide from SCLK/HCLK0, USB selects HIRC48 or APLL1/2",
+  );
+  const n = g.nodes;
+  const d = g.defaults;
+
+  addSources(g, {
+    hirc: 12,
+    hirc48: true,
+    hxt: 24,
+    hxtMin: 4,
+    hxtMax: 24,
+    hxtEnabled: true,
+    lircKhz: 32,
+  });
+
+  n.MIRC_1M = osc(1, "MIRC · 1 MHz");
+  n.MIRC_2M = osc(2, "MIRC · 2 MHz");
+  n.MIRC_4M = osc(4, "MIRC · 4 MHz");
+  n.MIRC_8M = osc(8, "MIRC · 8 MHz");
+  n.MIRC = {
+    ...mux(["MIRC_1M", "MIRC_2M", "MIRC_4M", "MIRC_8M"], "mirc_sel", "MIRC frequency selector (1/2/4/8 MHz)", "1M"),
+    keys: ["1M", "2M", "4M", "8M"],
+  };
+  d.mirc_sel = "1M";
+  n.HIRC48_DIV4 = div("HIRC48", [4], null, "HIRC48 ÷ 4 · APLL input");
+
+  addFracPll(g, {
+    id: "APLL0",
+    label: "APLL0",
+    sources: ["HXT", "HIRC", "HIRC48_DIV4"],
+    source: "HIRC",
+    nr: 2,
+    nf: 53,
+    out: 2,
+  });
+  addFracPll(g, {
+    id: "APLL1",
+    label: "APLL1",
+    sources: ["HXT", "HIRC", "HIRC48_DIV4"],
+    source: "HIRC",
+    nr: 2,
+    nf: 28,
+    out: 2,
+  });
+
+  n.SCLK_MUX = mux(["HIRC", "MIRC", "HIRC48", "HXT", "APLL0"], "sclk_source", "SCLK clock source (SCLKSEL)", "APLL0");
+  d.sclk_source = "APLL0";
+  n.SCLK_DIV = div("SCLK_MUX", DIVS_16, "sclk_div", "SCLK divider", 220);
+  d.sclk_div = 1;
+  n.SCLK = out("SCLK_DIV", "SCLK", 220);
+  n.ACLK = out("SCLK", "ACLK", 220);
+  n.HCLK0 = out("SCLK", "HCLK0", 220);
+  n.HCLK1 = out("SCLK", "HCLK1", 220);
+  n.HCLK2 = div("SCLK", DIVS_16, "hclk2_div", "HCLK2", 110);
+  d.hclk2_div = 2;
+  for (let i = 0; i < 4; i++) {
+    const id = `PCLK${i}`;
+    const field = `pclk${i}_div`;
+    n[id] = div("HCLK0", DIVS_16, field, `${id} · APB clock`, 110);
+    d[field] = 2;
+  }
+  n.PCLK4 = div("HCLK2", DIVS_16, "pclk4_div", "PCLK4 · APB clock", 55);
+  d.pclk4_div = 2;
+  n.PCLK5 = out("ACLK", "PCLK5 · ACLK", 220);
+  n.CORE = out("HCLK0", "CPU · DMA", 220);
+  g.system = "SCLK";
+
+  if (usb) {
+    n.APLL1_DIV2 = div("APLL1", [2], null, "APLL1 ÷ 2 · USB source");
+    addUsb(g, {
+      sources: ["HIRC48", "APLL1_DIV2"],
+      defaultSource: "HIRC48",
+      divisors: DIVS_16,
+      defaultDiv: 1,
+      usbHs,
+    });
+  }
+  return g;
+}
+
+function buildNuc980(series, maxFreq) {
+  const g = fresh(
+    series,
+    48,
+    "OpenNuvoton/NUC980_NonOS_BSP sys.c/sys.h and NUC980-linux-4.4.y drivers/clk/nuvoton/clk-nuc980-ccf.c / clk-nuc980-apll.c / clk-nuc980-upll.c; XIN = 12 MHz, XIN32K = 32768 Hz, APLL/UPLL = 12 × N / (M × P), SYS mux selects XIN/APLL/UPLL, HCLK/HCLK1/PCLK0/PCLK1 = SYS_CLK/2, PCLK2 = HCLK1/2; catalog 48 MHz ceiling conflicts with documented 264/300 MHz PLL configurations",
+  );
+  const n = g.nodes;
+  const d = g.defaults;
+
+  n.XIN = osc(12, "XIN · 12 MHz");
+  n.XIN32K = osc(0.032768, "XIN32K · 32.768 kHz");
+
+  n.APLL_M = numDiv("XIN", "apll_m", "APLL · M (1..64)", 0, 63, { fit: true, scale: 1, offset: 1 });
+  d.apll_m = 0;
+  n.APLL_N = numMul("APLL_M", "apll_n", "APLL · N (1..128)", 0, 127, { fit: true, scale: 1, offset: 1 });
+  d.apll_n = 15;
+  n.APLL_P = numDiv("APLL_N", "apll_p", "APLL · P (1..8)", 0, 7, { fit: true, scale: 1, offset: 1 });
+  d.apll_p = 3;
+  n.APLL = out("APLL_P", "APLL", 300);
+
+  n.UPLL_M = numDiv("XIN", "upll_m", "UPLL · M (1..64)", 0, 63, { fit: true, scale: 1, offset: 1 });
+  d.upll_m = 0;
+  n.UPLL_N = numMul("UPLL_M", "upll_n", "UPLL · N (1..128)", 0, 127, { fit: true, scale: 1, offset: 1 });
+  d.upll_n = 21;
+  n.UPLL_P = numDiv("UPLL_N", "upll_p", "UPLL · P (1..8)", 0, 7, { fit: true, scale: 1, offset: 1 });
+  d.upll_p = 0;
+  n.UPLL = out("UPLL_P", "UPLL", 300);
+
+  n.SYS_MUX = mux(["XIN", "APLL", "UPLL"], "sys_source", "SYS clock source", "APLL");
+  d.sys_source = "APLL";
+  n.SYS_DIV = div("SYS_MUX", [1, 2], "sys_div", "SYS clock /1 or /2", 300);
+  d.sys_div = 1;
+  n.SYS_CLK = out("SYS_DIV", "SYS_CLK", 300);
+  n.CPU = div("SYS_DIV", [1, 2], "cpu_div", "CPU clock /1 or /2", 300);
+  d.cpu_div = 1;
+  n.CORE = out("CPU", "CPU · DMA", 300);
+  n.HCLK = div("SYS_CLK", [2], null, "HCLK = SYS_CLK / 2", 300);
+  n.HCLK1 = div("SYS_CLK", [2], null, "HCLK1 = SYS_CLK / 2", 300);
+  n.PCLK0 = div("SYS_CLK", [2], null, "PCLK0 = SYS_CLK / 2", 300);
+  n.PCLK1 = div("SYS_CLK", [2], null, "PCLK1 = SYS_CLK / 2", 300);
+  n.PCLK2 = div("HCLK1", [2], null, "PCLK2 = HCLK1 / 2", 300);
+  g.system = "SYS_CLK";
+  return g;
+}
+
 function buildDual(series, maxFreq, cfg) {
   return dualGraph({
     series,
@@ -851,51 +1261,13 @@ export function resolve(row, ctx = {}) {
 
   if (series === "M480") return buildM480(series, maxFreq, 192, usb, usbHs);
 
-  if (series === "M460") {
-    return buildDual(series, maxFreq, {
-      target: 200,
-      hclkMax: 200,
-      apbMax: 100,
-      defaultClk: "PLL0",
-      pll0Mhz: 200,
-      pll0: { nrRaw: 2, nfRaw: 48, out: 2 },
-      pll1Mhz: 96,
-      pll1: { nrRaw: 1, nfRaw: 30, out: 4 },
-      usb,
-      usbHs,
-      note: "Nuvoton M460 TRM · Clock Controller (CLK) chapter; PLL0/PLL1 dual-domain template",
-    });
-  }
-  if (["M3333", "M3334", "M3351", "M33BU"].includes(series)) {
-    return buildDual(series, maxFreq, {
-      target: 180,
-      hclkMax: 180,
-      apbMax: 90,
-      defaultClk: "PLL0",
-      pll0Mhz: 180,
-      pll0: { nrRaw: 2, nfRaw: 43, out: 2 },
-      pll1Mhz: 96,
-      pll1: { nrRaw: 1, nfRaw: 30, out: 4 },
-      usb,
-      usbHs,
-      note: "Nuvoton M33/M3333/M3334/M3351/M33BU TRM · Clock Controller (CLK) chapter; dual-PLL family template",
-    });
-  }
-  if (["M5531", "M55M1"].includes(series)) {
-    return buildDual(series, maxFreq, {
-      target: 220,
-      hclkMax: 220,
-      apbMax: 110,
-      defaultClk: "PLL0",
-      pll0Mhz: 220,
-      pll0: { nrRaw: 2, nfRaw: 53, out: 2 },
-      pll1Mhz: 96,
-      pll1: { nrRaw: 1, nfRaw: 30, out: 4 },
-      usb,
-      usbHs,
-      note: "Nuvoton M55/M5531/M55M1 TRM · Clock Controller (CLK) chapter; dual-PLL family template",
-    });
-  }
+  if (series === "M460") return buildM460(series, maxFreq, usb, usbHs);
+  if (["M3333", "M3334", "M33BU"].includes(series)) return buildM333(series, maxFreq, usb, usbHs);
+  if (series === "M3351") return buildM3351(series, maxFreq, usb, usbHs);
+  if (["M5531", "M55M1"].includes(series)) return buildM55(series, maxFreq, usb, usbHs);
+
+  if (series === "NUC980") return buildNuc980(series, maxFreq);
+
   if (series === "AX58200") {
     return buildDual(series, maxFreq, {
       target: 192,
@@ -908,11 +1280,14 @@ export function resolve(row, ctx = {}) {
       pll1: { nrRaw: 1, nfRaw: 30, out: 4 },
       usb,
       usbHs,
-      note: "Nuvoton AX58200 TRM · Clock Controller (CLK) chapter; dual-PLL family template",
+      note: "unverified catalog-frequency placeholder; no AX58200 CLK register map/BSP source was verified, so PLL/mux branches are not per-register evidence",
     });
   }
 
-  if (["MA35D0", "MA35D1", "MA35D2", "MA35H0", "N9H30", "N9H30XXXIIM", "N9H31", "NUC970", "NUC980", "NUC990"].includes(series)) {
+  if (["MA35D0", "MA35D1", "MA35D2", "MA35H0", "N9H30", "N9H30XXXIIM", "N9H31", "NUC970", "NUC990"].includes(series)) {
+    const note = series.startsWith("MA35")
+      ? "unverified catalog-frequency placeholder; local MA35D1_RTP DFP fixes the RTP-M4 SystemCoreClock at 180 MHz and does not establish the MA35 A35 main-domain clock tree or the catalog 48 MHz limit"
+      : "unverified catalog-frequency placeholder; no Nuvoton official CLK register map/system clock driver was verified for this exact series";
     return buildDual(series, maxFreq, {
       target: 48,
       hclkMax: 48,
@@ -924,7 +1299,7 @@ export function resolve(row, ctx = {}) {
       pll1: { nrRaw: 1, nfRaw: 30, out: 4 },
       usb,
       usbHs,
-      note: "Nuvoton MPU family-level CLK template; local DFP/BSP clock detail not present; verify official TRM",
+      note,
     });
   }
 

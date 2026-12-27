@@ -102,15 +102,18 @@ function addBus(g, cfg) {
 function buildA503() {
   const g = fresh("GD32A503", "GigaDevice GD32A503 · RCU / PLL", 100);
   const n = g.nodes, d = g.defaults;
-  addHxtal(g, 8, true);
+  addHxtal(g, 8, true, 2, 40);
   n.IRC8M = osc(8, "IRC8M · 8 MHz");
   addLow(g, "IRC40K", 40000, "IRC40K · 40 kHz", { values: [128], default: 128, label: "HXTAL ÷ 128" });
   n.IRC8M_DIV2 = div("IRC8M", [2], null, "IRC8M ÷ 2");
-  n.PLL_REF = mux(["HXTAL", "IRC8M_DIV2"], "pll_ref", "PLL reference source", "HXTAL");
-  d.pll_ref = "HXTAL";
-  n.PLL_PREDV = numDiv("PLL_REF", "pll_predv", "PLL pre-divider", 1, 16);
+  // RCU_CFG0.DPLL (bit 17) resets to 1 (PLL clock); clearing it selects double-PLL mode.
+  // Neither the manual nor rcu_clock_freq_get() defines a separate double-PLL multiplier.
+  n.PLL_PREDV = numDiv("HXTAL", "pll_predv", "HXTAL → PLL pre-divider", 1, 16);
   d.pll_predv = 2;
-  n.PLL = numMul("PLL_PREDV", "pll_mul", "PLL multiplier", 2, 31);
+  n.PLL_REF = mux(["PLL_PREDV", "IRC8M_DIV2"], "pll_ref", "PLL source (PLLSEL)", "HXTAL");
+  n.PLL_REF.keys = ["HXTAL", "IRC8M_DIV2"];
+  d.pll_ref = "HXTAL";
+  n.PLL = numMul("PLL_REF", "pll_mul", "PLL multiplier · 2–31× (≤100 MHz)", 2, 31, { max: 100 });
   d.pll_mul = 25;
   n.SYS_MUX = mux(["IRC8M", "HXTAL", "PLL"], "sysclk_source", "System clock source", "PLL");
   d.sysclk_source = "PLL";
@@ -195,47 +198,60 @@ function buildE103() {
 }
 
 function buildE507() {
-  const g = fresh("GD32E507", "GigaDevice GD32E507 · RCU / PLL1 / PLLUSB", 180);
+  const g = fresh("GD32E507", "GigaDevice GD32E507 · RCU / PLL1 / PLL2 / PLLUSB", 180);
   const n = g.nodes, d = g.defaults;
   addHxtal(g, 25, true);
   n.IRC8M = osc(8, "IRC8M · 8 MHz");
   n.IRC48M = osc(48, "IRC48M · 48 MHz");
   addLow(g, "IRC40K", 40000, "IRC40K · 40 kHz", { values: [128], default: 128, label: "HXTAL ÷ 128" });
-  n.PLL_REF = mux(["HXTAL", "IRC48M"], "pll_ref", "PLL reference source", "HXTAL");
+  n.PLL_REF = mux(["HXTAL", "IRC48M"], "pll_ref", "PLL source (PLLPRESEL)", "HXTAL");
   d.pll_ref = "HXTAL";
-  n.PREDV1 = numDiv("PLL_REF", "predv1", "PLL1 pre-divider", 1, 16);
+  n.PREDV1 = numDiv("PLL_REF", "predv1", "PLL1/PLL2 pre-divider", 1, 16);
   d.predv1 = 5;
-  n.PLL1 = mul("PREDV1", [8, 9, 10, 11, 12, 13, 14, 16, 20], "pll1_mul", "PLL1 multiplier", 300);
+  n.PLL1 = mul("PREDV1", [8, 9, 10, 11, 12, 13, 14, 16, 20], "pll1_mul", "PLL1 multiplier");
   d.pll1_mul = 8;
-  n.PREDV0_SRC = mux(["PLL_REF", "PLL1"], "predv0_source", "PREDV0 source", "PLL1");
+  const pll2Mul = [8, 9, 10, 11, 12, 13, 14, 16, 18, 19, 20, ...range(21, 32), ...range(34, 64), 80];
+  n.PLL2 = mul("PREDV1", pll2Mul, "pll2_mul", "PLL2 multiplier");
+  d.pll2_mul = 10;
+  n.PREDV0_SRC = mux(["PLL_REF", "PLL1"], "predv0_source", "PREDV0 source (PREDV0SEL)", "PLL1");
   d.predv0_source = "PLL1";
   n.PREDV0 = numDiv("PREDV0_SRC", "predv0", "PLL pre-divider", 1, 16);
   d.predv0 = 10;
   const mainMul = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 6.5, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64];
-  n.PLL = mul("PREDV0", mainMul, "pll_mul", "PLL · 180 MHz", 300);
+  n.PLL = mul("PREDV0", mainMul, "pll_mul", "PLL · 180 MHz max", 180);
   d.pll_mul = 45;
   n.SYS_MUX = mux(["IRC8M", "HXTAL", "PLL"], "sysclk_source", "System clock source", "PLL");
   d.sysclk_source = "PLL";
   n.SYSCLK = out("SYS_MUX", "SYSCLK · 180 MHz", 180);
   addBus(g, { ahbMax: 180, apbLimits: [90, 180] });
-  n.PLLUSB_SRC = mux(["HXTAL", "IRC48M"], "pllusb_source", "PLLUSB source", "HXTAL");
+  // PLLUSBPRESEL selects HXTAL/IRC48M; PLLUSBPREDVSEL adds CK_PLL1 as an alternative.
+  // The manual advises against IRC48M when configuring PLLUSB to 480 MHz.
+  n.PLLUSB_SRC = mux(["HXTAL", "IRC48M"], "pllusb_source", "PLLUSB source (PLLUSBPRESEL)", "HXTAL");
   d.pllusb_source = "HXTAL";
-  n.PLLUSB_PREDV = numDiv("PLLUSB_SRC", "pllusb_predv", "PLLUSB pre-divider", 1, 15);
+  n.PLLUSB_PREDV_SRC = mux(["PLLUSB_SRC", "PLL1"], "pllusb_predv_source", "PLLUSB pre-divider source (PLLUSBPREDVSEL)", "PLLUSB_SRC");
+  d.pllusb_predv_source = "PLLUSB_SRC";
+  n.PLLUSB_PREDV = numDiv("PLLUSB_PREDV_SRC", "pllusb_predv", "PLLUSB pre-divider", 1, 15);
   d.pllusb_predv = 5;
-  n.PLLUSB = numMul("PLLUSB_PREDV", "pllusb_mul", "PLLUSB VCO", 16, 127);
+  n.PLLUSB = numMul("PLLUSB_PREDV", "pllusb_mul", "PLLUSB VCO · ≤480 MHz", 16, 127, { max: 480 });
   d.pllusb_mul = 96;
-  n.PLLUSB_48M = div("PLLUSB", [2, 4, 6, 8, 10, 12, 14, 16], "pllusb_48m_div", "PLLUSB 48 MHz divider", 48);
+  n.PLLUSB_48M = div("PLLUSB", [2, 4, 6, 8, 10, 12, 14, 16], "pllusb_48m_div", "PLLUSB / USBHSDV", 48);
   d.pllusb_48m_div = 10;
-  n.CK48M_MUX = mux(["IRC48M", "PLLUSB_48M"], "ck48m_source", "CK48M source", "PLLUSB_48M");
+  n.PLL_USBPRE = div("PLL", [1.5, 1, 2.5, 2, 3, 3.5, 4], "usbhs_psc", "CK_PLL / USBHSPSC");
+  d.usbhs_psc = 4;
+  n.CK48M_MUX = mux(["PLL_USBPRE", "IRC48M", "PLLUSB_48M", "PLL2"], "ck48m_source", "CK48M source (CK48MSEL)", "PLLUSB_48M");
   d.ck48m_source = "PLLUSB_48M";
   n.CK48M = out("CK48M_MUX", "CK48M · 48 MHz", 48);
   n.PERIPH_USB = out("CK48M", "USB HS · 48 MHz", 48);
   g.usb = "PERIPH_USB";
-  n.ADC_SRC = mux(["APB2", "AHB"], "adc_source", "ADC source", "APB2");
+  // ADC clock: APB2 ÷2/4/6/8/12/16 or AHB ÷5/6/10/20; 35 MHz max at VDDA 2.4–3.6 V (14 MHz below 2.4 V).
+  n.ADC_APB2_DIV = div("APB2", [2, 4, 6, 8, 12, 16], "adc_apb2_div", "ADC APB2 divider", 35);
+  d.adc_apb2_div = 6;
+  n.ADC_AHB_DIV = div("AHB", [5, 6, 10, 20], "adc_ahb_div", "ADC AHB divider", 35);
+  d.adc_ahb_div = 6;
+  n.ADC_SRC = mux(["ADC_APB2_DIV", "ADC_AHB_DIV"], "adc_source", "ADC source", "APB2");
+  n.ADC_SRC.keys = ["APB2", "AHB"];
   d.adc_source = "APB2";
-  n.ADC_DIV = div("ADC_SRC", [2, 4, 6, 8, 12, 16], "adc_div", "ADC clock divider", 60);
-  d.adc_div = 4;
-  n.ADC = out("ADC_DIV", "ADC", 60);
+  n.ADC = out("ADC_SRC", "ADC · 35 MHz max", 35);
   return g;
 }
 

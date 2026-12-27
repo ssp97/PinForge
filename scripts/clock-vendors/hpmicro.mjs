@@ -98,6 +98,7 @@ const SERIES = {
   },
   HPM6300: {
     max: 600,
+    busMax: 166,
     pll: "v2",
     pllCount: 3,
     sysSources: SRC_62,
@@ -187,23 +188,35 @@ function addPll(g, index, kind, target) {
   const fbMax = kind === "v67" ? 240 : 42;
   const vcoMin = kind === "v67" ? V67_VCO_MIN : V2_VCO_MIN;
   const vcoMax = kind === "v67" ? V67_VCO_MAX : V2_VCO_MAX;
+  const refNode = `${prefix}_REF`;
 
-  n[`${prefix}_REF`] = mux(
-    ["XTAL24M", "IRC24M"],
-    `${field}_ref_source`,
-    `${prefix} · reference select`,
-    "XTAL24M",
-  );
-  n[`${prefix}_REF_DIV`] = numDiv(
-    `${prefix}_REF`,
-    `${field}_refdiv`,
-    `${prefix} · REFDIV`,
-    1,
-    63,
-    { fit: true, max: 24 },
-  );
+  let pllInput = refNode;
+  if (kind === "v67") {
+    // PLLCTL v67 has a fixed 24 MHz XTAL reference and a real REFDIV.
+    n[refNode] = out("XTAL24M", `${prefix} · fixed XTAL24M reference`);
+    n[`${prefix}_REF_DIV`] = numDiv(
+      refNode,
+      `${field}_refdiv`,
+      `${prefix} · REFDIV`,
+      1,
+      63,
+      { fit: true, max: 24 },
+    );
+    d[`${field}_refdiv`] = 1;
+    pllInput = `${prefix}_REF_DIV`;
+  } else {
+    // PLLCTLV2 uses CONFIG.REFSEL and has no REFDIV; DIV[3] provides CLK0..CLK2.
+    n[refNode] = mux(
+      ["XTAL24M", "IRC24M"],
+      `${field}_ref_source`,
+      `${prefix} · reference select`,
+      "XTAL24M",
+    );
+    d[`${field}_ref_source`] = "XTAL24M";
+  }
+
   n[`${prefix}_INT`] = numMul(
-    `${prefix}_REF_DIV`,
+    pllInput,
     `${field}_fbdiv`,
     `${prefix} · FBDIV / MFI`,
     fbMin,
@@ -211,7 +224,7 @@ function addPll(g, index, kind, target) {
     { fit: true },
   );
   n[`${prefix}_FRAC`] = numMul(
-    `${prefix}_REF_DIV`,
+    pllInput,
     `${field}_frac`,
     `${prefix} · FRAC / 2^24`,
     0,
@@ -225,8 +238,6 @@ function addPll(g, index, kind, target) {
   n[`${prefix}_VCO`].ranges = bounds(vcoMin, vcoMax);
   n[`${prefix}_VCO`].max = vcoMax * MHz;
 
-  d[`${field}_ref_source`] = "XTAL24M";
-  d[`${field}_refdiv`] = 1;
   d[`${field}_fbdiv`] = fbdiv;
   d[`${field}_frac`] = frac;
 
@@ -267,8 +278,8 @@ function addPll(g, index, kind, target) {
       );
     }
   } else {
-    const divDefaults = [V2_POSTDIV[0], V2_POSTDIV[1], V2_POSTDIV[3], V2_POSTDIV[5]];
-    for (let output = 0; output < 4; output++) {
+    const divDefaults = [V2_POSTDIV[0], V2_POSTDIV[1], V2_POSTDIV[3]];
+    for (let output = 0; output < 3; output++) {
       const divField = `${field}_div${output}`;
       n[`${prefix}_CLK${output}`] = div(
         `${prefix}_VCO`,
@@ -285,29 +296,30 @@ function addPll(g, index, kind, target) {
 function addBusTree(g, cfg, target) {
   const n = g.nodes;
   const d = g.defaults;
+  const busMax = cfg.busMax ?? AHB_MAX;
 
   n.CORE = out("SYSCLK", "CPU · core clock", target);
 
   if (cfg.bus === "sub-ahb") {
-    n.AHB_DIV = div("SYSCLK", SUB_DIV, "ahb_div", "AHB divider (SUB0_DIV)", AHB_MAX);
-    d.ahb_div = firstDivisor(target, AHB_MAX, SUB_DIV);
-    n.AHB = out("AHB_DIV", "AHB bus", AHB_MAX);
+    n.AHB_DIV = div("SYSCLK", SUB_DIV, "ahb_div", "AHB divider (SUB0_DIV)", busMax);
+    d.ahb_div = firstDivisor(target, busMax, SUB_DIV);
+    n.AHB = out("AHB_DIV", "AHB bus", busMax);
   } else if (cfg.bus === "sub-axi-ahb") {
-    n.AXI_DIV = div("SYSCLK", SUB_DIV, "axi_div", "AXI divider (SUB0_DIV)", AHB_MAX);
-    d.axi_div = firstDivisor(target, AHB_MAX, SUB_DIV);
-    n.AXI = out("AXI_DIV", "AXI bus", AHB_MAX);
+    n.AXI_DIV = div("SYSCLK", SUB_DIV, "axi_div", "AXI divider (SUB0_DIV)", busMax);
+    d.axi_div = firstDivisor(target, busMax, SUB_DIV);
+    n.AXI = out("AXI_DIV", "AXI bus", busMax);
 
-    n.AHB_DIV = div("SYSCLK", SUB_DIV, "ahb_div", "AHB divider (SUB1_DIV)", AHB_MAX);
-    d.ahb_div = firstDivisor(target, AHB_MAX, SUB_DIV);
-    n.AHB = out("AHB_DIV", "AHB bus", AHB_MAX);
+    n.AHB_DIV = div("SYSCLK", SUB_DIV, "ahb_div", "AHB divider (SUB1_DIV)", busMax);
+    d.ahb_div = firstDivisor(target, busMax, SUB_DIV);
+    n.AHB = out("AHB_DIV", "AHB bus", busMax);
   } else {
-    n.AXI_DIV = numDiv("SYSCLK", "axi_div", "AXI divider", 1, 256, { fit: true, max: AHB_MAX });
-    d.axi_div = firstDivisor(target, AHB_MAX, CLOCK_DIV_RANGE);
-    n.AXI = out("AXI_DIV", "AXI bus", AHB_MAX);
+    n.AXI_DIV = numDiv("SYSCLK", "axi_div", "AXI divider", 1, 256, { fit: true, max: busMax });
+    d.axi_div = firstDivisor(target, busMax, CLOCK_DIV_RANGE);
+    n.AXI = out("AXI_DIV", "AXI bus", busMax);
 
-    n.AHB_DIV = numDiv("SYSCLK", "ahb_div", "AHB divider", 1, 256, { fit: true, max: AHB_MAX });
-    d.ahb_div = firstDivisor(target, AHB_MAX, CLOCK_DIV_RANGE);
-    n.AHB = out("AHB_DIV", "AHB bus", AHB_MAX);
+    n.AHB_DIV = numDiv("SYSCLK", "ahb_div", "AHB divider", 1, 256, { fit: true, max: busMax });
+    d.ahb_div = firstDivisor(target, busMax, CLOCK_DIV_RANGE);
+    n.AHB = out("AHB_DIV", "AHB bus", busMax);
   }
 
   const ahbDefault = target / d.ahb_div;

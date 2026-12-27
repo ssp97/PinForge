@@ -32,26 +32,30 @@ Rust 编译时嵌入 [手工模型](models.json)、[批量生成的模型](gener
 
 ### 多厂商主时钟树
 
-下表按当前器件目录统计，14 家共 3319 条，合计 324 个独立图。各图 `reference` 字段记录对应手册章节或本地数据源；同一系列内结构一致的封装共用模型。
+下表按当前器件目录统计，14 家共 3319 条，合计 329 个独立图。各图 `reference` 字段记录对应手册章节或本地数据源；同一系列内结构一致的封装共用模型。
 
 | 厂商 | 条目 | 独立图 | 依据与覆盖 |
 |---|---:|---:|---|
 | Microchip | 586 | 45 | AVR CLKPR/CLKCTRL/PLL 与 SAM/SAMD/SAME/SAML/SAMV 手册；本地 `modm-devices`、KiCad 符号 |
-| TI | 568 | 15 | MSP430 家族指南 SLAU049/144/208/272、CC430/AFE2xx；MSPM0 本地 `mspm0-data-generated` 与 SLAU846/847/893/923 |
+| TI | 568 | 19 | MSP430F1/F2/G2/AFE2/FR57/F5/CC430 的 SLAU049F/144K/208Q/272D/259E BCM+/UCS/FLL 与封装时钟路径；MSPM0 SLAU846G/847/893D/923 与官方 SDK（commit `e6793f41`）的 C110x/G350/G351/G5187、ULPCLK、MFCLK/MFPCLK 和 USBFLL；L/H 系列仍部分依赖本地 `mspm0-data-generated` |
 | Infineon (英飞凌) | 548 | 32 | 本地 `infineon-device-db` 4.43.0.11698；PSoC4/6/Control/Edge、XMC、TRAVEO T2G、EZ-USB、AIROC 的 SRSS/PATH/SCU 章节 |
-| Nuvoton (新唐) | 521 | 103 | 各系列 TRM Clock Controller 章节、本地 NuMicro DFP 1.3.10 与 `NuTool-PinConfigure`；M23/MPU/8051 部分系列按家族级模板覆盖 |
+| Nuvoton (新唐) | 521 | 103 | M460/M55M1/M5531/M3331/M3351/M480 等 TRM 与本地 NuMicro DFP 1.0.3/1.0.7/3.1.6、OpenNuvoton BSP 的 CLK 驱动；NUC980 依据非 OS BSP 与 Linux CCF；AX58200、MA35 A35 主域、N9H/NUC970/NUC990 和其他 M23/8051 仍为待核实家族模板 |
 | NXP | 452 | 42 | 本地 `hal_nxp` DTS；Kinetis/LPC/MCX/S32K/i.MX RT 的 SCG/CCM/时钟分频章节，含手工补充的 `MIMXRT1062DVL6A` |
-| Renesas (瑞萨) | 196 | 26 | RA0/2/4/6/8 Hardware Manual CGC 章节与本地 FSP 6.7.0 BSP pack |
-| GigaDevice (兆易创新) | 162 | 16 | Zephyr `hal_gigadevice` RCU 驱动（commit `0d5f4f06e8119ceab2d001f7abac55e5ea80f4ae`）及官方 GD32E50x 固件库/系统配置 |
-| Puya (普冉) | 96 | 11 | 本地 `py32-data` 的 RCC 寄存器、芯片与 die 描述，辅以本地 SVD/HAL |
+| Renesas (瑞萨) | 196 | 26 | RA0/2/4/6/8 Hardware Manual CGC 章节与本地 FSP 6.7.0 pack（commit `d685696e`）；补 RA8 PLL 输入/VCO/输出、PCLKE、USB FS 48 MHz/USBHS U60CK 60 MHz，并确认无 PCLKF |
+| GigaDevice (兆易创新) | 162 | 16 | Zephyr `hal_gigadevice` RCU 驱动（commit `0d5f4f06e8119ceab2d001f7abac55e5ea80f4ae`）及官方 GD32E50x 固件库/系统配置；GD32A50x UM v1.8 的 PLLSEL/PREDV/DPLL 与 GD32E50x UM 的 PLL2/PLLUSB、四路 CK48M、ADC 分频；A503 double-PLL 公式与 E507 低压 ADC 上限仍待手册确认 |
+| Puya (普冉) | 96 | 12 | 本地 `py32-data` 的 RCC/芯片/SVD 与 OpenPuya F0/F002B/L020/F071/T020/F4xx 固件的 LSI、RTC/LSE/LSC/LSCO、LPTIM 和 USB 路径；PY32F002A/003/002B/T020 已拆分无 PLL/RTC 差异；MS32C001B LSI 与 T020 LPTIM 仍属推断/待证 |
 | Espressif | 76 | 11 | 本地 `esp-hal` 的 `esp-metadata/devices/*/clocks.toml` |
-| HPMicro (先楫) | 44 | 9 | 本地 `hpm-data` 的 PLLCTL/SYSCTL 寄存器与芯片/家族 YAML，HPM SDK 时钟驱动和系列头文件 |
+| HPMicro (先楫) | 44 | 9 | 本地 `hpm-data` 的 PLLCTL v2/v67 与 SYSCTL 寄存器，HPM SDK 驱动/系列头文件的 PLL 数量、postdiv、总线上限；HPM5E00/HPM6P00 三 PLL、HPM6300 166 MHz AHB、HPM5300 CLK3 文档冲突及独立 AXIF/AXIS/AXIC/AXIN 仍待展开 |
 | SiFli (思澈) | 36 | 2 | SF32LB52/56/57/58 HPSYS RCC 时钟源、DLL/PLL、总线与低功耗域 |
 | Bouffalo Lab (博流) | 13 | 5 | `bl_mcu_sdk` 的 BL602/616/702/808 `clock.c` 与本地上游资料 |
 | Nordic | 12 | 5 | nRF51/52/53/91 的 CLOCK/HFCLK 与双核时钟路径 |
 | Raspberry Pi | 9 | 2 | RP2040/RP2350 CLOCKS/PLL、USB、外设与 32 kHz 路径 |
 
-部分型号的上游描述不完整，相关模块采用系列级模板并在图的 `reference` 中标注；后续补齐具体 TRM 时只需修改对应厂商模块，再执行 `npm run clock:build` 与 `npm run clock:check`。
+部分型号的上游描述不完整，相关模块采用系列级模板并在图的 `reference` 中标注。当前仍明确保留的限制包括：Nuvoton AX58200、MA35 A35 主域、N9H、NUC970、NUC990 与部分 M23/8051 缺少逐寄存器资料；TI MSP430F5/FR57xx 的 XT1 高频模式和 CC430 射频晶振容差未逐型号确认；Renesas RA8 的 HOCO→PLL1 条件 CPUCLK 上限、跨时钟域比例、Flash 等待周期和电压档位无法由现有图节点表达；GigaDevice GD32A503 double-PLL 公式与 GD32E507 低压 ADC 条件仍待手册；Puya MS32C001B LSI 与 PY32T020 LPTIM 仍待交叉确认；HPMicro HPM5300 CLK3 文档冲突与独立 AXIF/AXIS 分支尚未展开。
+
+以上依据来自公开手册、官方 SDK/BSP 和本地快照的静态核对；自检验证图结构与默认频率，未等同于逐型号实机测量。
+
+后续补齐具体 TRM 时只需修改对应厂商模块，再执行 `npm run clock:build` 与 `npm run clock:check`。
 
 ## 器件匹配与复用
 

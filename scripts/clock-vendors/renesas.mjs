@@ -8,7 +8,7 @@ const RA0_REF = "Renesas RA0E1/RA0E2/RA0E3/RA0L1 User's Manual: Hardware · CGC 
 const RA2_REF = "Renesas RA2A1/RA2A2/RA2E1/RA2E2/RA2E3/RA2L1/RA2L2/RA2T1 User's Manual: Hardware · CGC / Clock Generation Circuit; FSP 6.7.0 BSP clock tree";
 const RA4_REF = "Renesas RA4C1/RA4E1/RA4E2/RA4L1/RA4M1/RA4M2/RA4M3/RA4T1/RA4W1 User's Manual: Hardware · CGC / Clock Generation Circuit; FSP 6.7.0 BSP clock tree";
 const RA6_REF = "Renesas RA6E1/RA6E2/RA6M1/RA6M2/RA6M3/RA6M4/RA6M5/RA6T1/RA6T2/RA6T3 User's Manual: Hardware · CGC / Clock Generation Circuit; FSP 6.7.0 BSP clock tree";
-const RA8_REF = "Renesas RA8D1/RA8D2/RA8E1/RA8E2/RA8M1/RA8M2/RA8P1/RA8T1/RA8T2 User's Manual: Hardware · CGC / Clock Generation Circuit; FSP 6.7.0 BSP clock tree";
+const RA8_REF = "Renesas RA8D1/RA8D2/RA8E1/RA8E2/RA8M1/RA8M2/RA8P1/RA8T1/RA8T2 User's Manual: Hardware · CGC / Clock Generation Circuit; FSP 6.7.0 BSP clock tree · PCLKE (RA8 only; no PCLKF) · USBHS U60CK";
 
 function fresh(reference, target, system = "ICLK") {
   const g = base(reference, target, "auto", "main");
@@ -31,14 +31,14 @@ function addFrequencyMux(g, id, freqs, field, label, defaultFreq) {
   return id;
 }
 
-function addMain(g, mhz, maxMhz, label = "MAIN") {
+function addMain(g, mhz, maxMhz, label = "MAIN", minMhz = 1) {
   g.nodes[label] = {
     ...osc(mhz, `${label} · main crystal`),
     field: "hse_enabled",
     tune: "hse_mhz",
     pins: "OSC_HSE",
     solve: true,
-    ranges: bounds(1, maxMhz),
+    ranges: bounds(minMhz, maxMhz),
   };
   g.defaults.hse_mhz = mhz;
   return label;
@@ -145,7 +145,8 @@ function buildRa0(row, ctx, part) {
   return g;
 }
 
-/* RA2: clock.source fans out to ICLK/PCLKB/PCLKD; RA2A1 also has FCLK. */
+/* RA2: clock.source fans out to ICLK/PCLKB/PCLKD; RA2A1 also has FCLK.
+   FSP 6.7.0: RA2E2 omits XTAL/SUB; RA2T1 omits SUB; RA2A2 PLL is not a system clock source. */
 function buildRa2(row, ctx, part) {
   const maxFreq = Number(ctx.maxFreq) || 48;
   const target = maxFreq;
@@ -192,6 +193,8 @@ function buildRa2(row, ctx, part) {
   return g;
 }
 
+// FSP 6.7.0: RA4E1/M2/M3 have two PLLs; the other RA4 variants expose one PLL.
+// RA4M1/W1 have XTAL as their only PLL source; other RA4 variants also allow HOCO.
 function ra4Config(part, maxFreq) {
   if (/^R7FA4M1/.test(part)) return { kind: "ra4", target: 48, hoco: [24, 32, 48, 64], hocoDefault: 48, xtalMax: 20, xtalDefault: 12, hasPll2: false, usb: false, pllPre: [2, 4], pllPreDefault: 2, pllMul: { min: 8, max: 31, step: 1, default: 8 }, pllRange: [24, 64], pp: false, bus: { iclk: 48, pclka: 48, pclkb: 32, pclkc: 64, pclkd: 64, fclk: 32 } };
   if (/^R7FA4W1/.test(part)) return { kind: "ra4", target: 48, hoco: [24, 32, 48, 64], hocoDefault: 48, xtalMax: 20, xtalDefault: 12, hasPll2: false, usb: true, pllPre: [2, 4], pllPreDefault: 2, pllMul: { min: 8, max: 31, step: 1, default: 8 }, pllRange: [24, 64], pp: false, bus: { iclk: 48, pclka: 48, pclkb: 32, pclkc: 64, pclkd: 64, fclk: 32 } };
@@ -309,6 +312,8 @@ function buildRa4(row, ctx, part) {
   return g;
 }
 
+// FSP 6.7.0: RA6E1/M4/M5/T2 have two PLLs; the other RA6 variants expose one PLL.
+// RA6T2 omits SUB; RA6M5 has a U60CK node in FSP, but catalog entries expose USB FS only, so no USBHS target is added.
 function ra6Config(part, maxFreq, usb) {
   if (/^R7FA6T2/.test(part) || maxFreq === 240) {
     return { target: 240, pllRange: [120, 240], pllMin: 120, pllMax: 240, hasPll2: true, hasBclk: false, hasSub: false, directUsb: false };
@@ -437,6 +442,7 @@ function buildRa6(row, ctx, part) {
       addUsbPath(g, { source: ["PLL", "PLL2"], sourceField: "usb_source", values: [3, 4, 5], divisor: 5, label: "USB · 48 MHz" });
       d.usb_source = "PLL2";
     } else {
+      // RA6E2/T3 have one PLL: 192 MHz / 4 supplies USB 48 MHz; 200 MHz full speed conflicts with USB.
       const divisor = cfg.target === 192 ? 4 : 5;
       addUsbPath(g, { source: ["PLL"], sourceField: "usb_source", values: [3, 4, 5], divisor, label: "USB · 48 MHz" });
       d.usb_source = "PLL";
@@ -454,21 +460,32 @@ function buildRa8(row, ctx, part) {
   const n = g.nodes;
   const d = g.defaults;
 
-  const xtalDefault = family === 1000 ? 24 : 20;
-  const topDivs = family === 1000 ? [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 64] : [1, 2, 3, 4, 6, 8, 12, 16, 32, 64];
-  const preDivs = family === 1000 ? [1, 2, 3] : [1, 2, 3, 4];
-  const pDivs = family === 1000 ? [2, 3, 4, 6, 8, 16] : [2, 4, 6, 8, 16];
-  const qrDivs = family === 1000 ? [1.5, 2, 3, 4, 5, 6, 8, 9] : [2, 3, 4, 5, 6, 8, 9];
-  const vcoMin = family === 1000 ? 960 : 640;
-  const vcoMax = family === 1000 ? 2400 : 1440;
-  const pllOutMax = family === 1000 ? 1200 : 480;
-  const mulMin = family === 1000 ? 40 : 53;
-  const mulMax = family === 1000 ? 300.66 : 180.66;
+  const is1G = family === 1000;
+  const xtalDefault = is1G ? 24 : 20;
+  const topDivs = is1G ? [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 64] : [1, 2, 3, 4, 6, 8, 12, 16, 32, 64];
+  const preDivs = is1G ? [1, 2, 3] : [1, 2, 3, 4];
+  const pDivs = is1G ? [2, 3, 4, 6, 8, 16] : [2, 4, 6, 8, 16];
+  const qrDivs = is1G ? [1.5, 2, 3, 4, 5, 6, 8, 9] : [2, 3, 4, 5, 6, 8, 9];
+  const vcoMin = is1G ? 960 : 640;
+  const vcoMax = is1G ? 2400 : 1440;
+  const pllOutMax = is1G ? 1200 : 480;
+  const pllPMin = is1G ? 60 : 40;
+  const pllQrMin = is1G ? 106.6 : 71;
+  const pllPreMin = is1G ? 8 : 6;
+  const pllPreMax = is1G ? 24 : 12;
+  const mulMin = is1G ? 40 : 53;
+  const mulMax = is1G ? 300.66 : 180.66;
+  // FSP 6.7.0 RA8 PLL constraints: source before /DIV 8-48 MHz; after /DIV 6-12 MHz
+  // (RA8D1/E1/E2/M1/T1) or 8-24 MHz (RA8D2/M2/P1/T2); VCO 640-1440 or 960-2400 MHz;
+  // PLLxP 40-480 or 60-1200 MHz and PLLxQ/R 71-480 or 106.6-1200 MHz.
+  // FSP also caps CPUCLK at 360 MHz (<=480 MHz parts) or 960 MHz (1 GHz parts) when HOCO drives
+  // PLL1. That conditional depends on pll1_source and cannot be represented by a per-node range.
+  // Flash wait states and voltage/package speed grades are outside this clock graph.
 
   addFrequencyMux(g, "HOCO", [16, 18, 20, 32, 48], "hoco_freq", "HOCO", 48);
   n.MOCO = osc(8, "MOCO · 8 MHz");
   addLoco(g);
-  addMain(g, xtalDefault, 48, "MAIN");
+  addMain(g, xtalDefault, 48, "MAIN", 8);
   addSub(g, "SUB");
 
   let pll1Source, pll1Pre, pll1Mul;
@@ -535,31 +552,38 @@ function buildRa8(row, ctx, part) {
   d.pll2r_div = p2rDiv;
   d.sysclk_source = "PLL1P";
 
-  n.PLL1_SRC = mux(["MAIN", "HOCO"], "pll1_source", "PLL1 source", pll1Source);
-  n.PLL1_PRE = div("PLL1_SRC", preDivs, "pll1_pre_div", "PLL1 pre-divider");
+  const pllSourceRange = bounds(8, 48);
+  const pllPreRange = bounds(pllPreMin, pllPreMax);
+  const pllPRange = bounds(pllPMin, pllOutMax);
+  const pllQrRange = bounds(pllQrMin, pllOutMax);
+  n.PLL1_SRC = { ...mux(["MAIN", "HOCO"], "pll1_source", "PLL1 source", pll1Source), ranges: pllSourceRange };
+  n.PLL1_PRE = { ...div("PLL1_SRC", preDivs, "pll1_pre_div", "PLL1 pre-divider"), ranges: pllPreRange };
   n.PLL1 = {
     ...numMul("PLL1_PRE", "pll1_mul", "PLL1 · VCO multiplier", mulMin, mulMax, { step: 0.01, fit: true, max: vcoMax }),
     ranges: bounds(vcoMin, vcoMax),
   };
-  n.PLL1P = div("PLL1", pDivs, "pll1p_div", "PLL1P", pllOutMax);
-  n.PLL1Q = div("PLL1", qrDivs, "pll1q_div", "PLL1Q", pllOutMax);
-  n.PLL1R = div("PLL1", qrDivs, "pll1r_div", "PLL1R", pllOutMax);
+  n.PLL1P = { ...div("PLL1", pDivs, "pll1p_div", "PLL1P", pllOutMax), ranges: pllPRange };
+  n.PLL1Q = { ...div("PLL1", qrDivs, "pll1q_div", "PLL1Q", pllOutMax), ranges: pllQrRange };
+  n.PLL1R = { ...div("PLL1", qrDivs, "pll1r_div", "PLL1R", pllOutMax), ranges: pllQrRange };
 
-  n.PLL2_SRC = mux(["MAIN", "HOCO"], "pll2_source", "PLL2 source", pll2Source);
-  n.PLL2_PRE = div("PLL2_SRC", preDivs, "pll2_pre_div", "PLL2 pre-divider");
+  n.PLL2_SRC = { ...mux(["MAIN", "HOCO"], "pll2_source", "PLL2 source", pll2Source), ranges: pllSourceRange };
+  n.PLL2_PRE = { ...div("PLL2_SRC", preDivs, "pll2_pre_div", "PLL2 pre-divider"), ranges: pllPreRange };
   n.PLL2 = {
     ...numMul("PLL2_PRE", "pll2_mul", "PLL2 · VCO multiplier", mulMin, mulMax, { step: 0.01, fit: true, max: vcoMax }),
     ranges: bounds(vcoMin, vcoMax),
   };
-  n.PLL2P = div("PLL2", pDivs, "pll2p_div", "PLL2P", pllOutMax);
-  n.PLL2Q = div("PLL2", qrDivs, "pll2q_div", "PLL2Q", pllOutMax);
-  n.PLL2R = div("PLL2", qrDivs, "pll2r_div", "PLL2R", pllOutMax);
+  n.PLL2P = { ...div("PLL2", pDivs, "pll2p_div", "PLL2P", pllOutMax), ranges: pllPRange };
+  n.PLL2Q = { ...div("PLL2", qrDivs, "pll2q_div", "PLL2Q", pllOutMax), ranges: pllQrRange };
+  n.PLL2R = { ...div("PLL2", qrDivs, "pll2r_div", "PLL2R", pllOutMax), ranges: pllQrRange };
 
   n.SYS_MUX = mux(["HOCO", "MOCO", "MAIN", "SUB", "PLL1P"], "sysclk_source", "System clock source", "PLL1P");
+  // FSP 6.7.0 RA8 1 GHz parts require the System Clock input (before divider) to be <= 1 GHz.
+  if (is1G) n.SYS_MUX.max = 1000 * MHz;
   d.cpuclk_div = cpuDiv;
   n.CPUCLK = div("SYS_MUX", topDivs, "cpuclk_div", "CPUCLK · CK", maxFreq);
   g.nodes[g.system] = n.CPUCLK;
   n.ICLK = div("SYS_MUX", topDivs, "iclk_div", "ICLK", family === 1000 ? 250 : 240);
+  // PCLKE is RA8-only in FSP 6.7.0 (no PCLKF); it divides SYS_MUX and is capped at 240/250 MHz.
   const busMax = family === 1000
     ? { pclka: 125, pclkb: 62.5, pclkc: 125, pclkd: 250, pclke: 250, bclk: 125 }
     : { pclka: 120, pclkb: 60, pclkc: 60, pclkd: 120, pclke: 240, bclk: 120 };
@@ -581,6 +605,7 @@ function buildRa8(row, ctx, part) {
     n.FCLK = div("SYS_MUX", topDivs, "fclk_div", "FCLK", 60);
   }
 
+  // FSP 6.7.0: USB FS UCK must be 48 MHz; USBHS U60CK/USB60CLK must be 60 MHz.
   if (usb) {
     const usbDivs = family === 1000 ? [1, 2, 3, 4, 5, 6, 8, 10, 16, 32] : [1, 2, 3, 4, 5, 6, 8];
     d.usb_source = "HOCO";
@@ -588,7 +613,7 @@ function buildRa8(row, ctx, part) {
     n.USB_SRC = mux(["HOCO", "MOCO", "MAIN", "PLL1P", "PLL1Q", "PLL1R", "PLL2P", "PLL2Q", "PLL2R"], "usb_source", "UCK clock source", "HOCO");
     n.USB_DIV = div("USB_SRC", usbDivs, "usb_div", "UCK · USB 48 MHz");
     d.usb_div = 1;
-    n.PERIPH_USB = out("USB_DIV", "USB FS · 48 MHz");
+    n.PERIPH_USB = { ...out("USB_DIV", "USB FS · 48 MHz"), ranges: bounds(48, 48) };
     g.usb = "PERIPH_USB";
   }
   if (usbHs) {
@@ -597,7 +622,7 @@ function buildRa8(row, ctx, part) {
     d.usb60_div = family === 1000 ? 6 : 4;
     n.USB60_SRC = mux(["HOCO", "MOCO", "MAIN", "PLL1P", "PLL1Q", "PLL1R", "PLL2P", "PLL2Q", "PLL2R"], "usb60_source", "USB60CLK source", "PLL2Q");
     n.USB60_DIV = div("USB60_SRC", u60Divs, "usb60_div", "USB HS UTMI · 60 MHz");
-    n.PERIPH_USB60 = out("USB60_DIV", "USB HS · 60 MHz");
+    n.PERIPH_USB60 = { ...out("USB60_DIV", "USB HS · 60 MHz"), ranges: bounds(60, 60) };
   }
   return g;
 }
