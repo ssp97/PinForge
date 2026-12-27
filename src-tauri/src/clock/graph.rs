@@ -39,6 +39,8 @@ struct Node {
     field: String,
     #[serde(default)]
     lock: String,
+    #[serde(default, skip_serializing)]
+    legacy_mux: Option<[String; 2]>,
     #[serde(default)]
     values: Vec<Value>,
     #[serde(default)]
@@ -391,6 +393,7 @@ pub fn model(part: &str, mcu: Option<&str>) -> ClockModel {
 
 #[derive(Clone, Copy, Default)]
 struct Sample {
+    choice: usize,
     hz: f64,
     parent: Option<usize>,
     factor: f64,
@@ -398,6 +401,30 @@ struct Sample {
 }
 
 impl Node {
+    fn lock_key(&self, c: &ClockConfig) -> &String {
+        if let Some([_, key]) = &self.legacy_mux {
+            if c.locked_nodes.contains(key) {
+                return key;
+            }
+        }
+        &self.lock
+    }
+
+    fn conflicting_locks(&self, c: &ClockConfig) -> bool {
+        self.legacy_mux.as_ref().is_some_and(|[field, key]| {
+            c.locked_nodes.contains(key) && c.locked_nodes.contains(&self.lock)
+                && c.extra.get(field) != c.extra.get(&self.field)
+        })
+    }
+
+    fn sync_alias(&self, data: &mut Value) {
+        if let Some([field, _]) = &self.legacy_mux {
+            if data.get(field).is_some() {
+                data[field] = data[&self.field].clone();
+            }
+        }
+    }
+
     fn numeric_control(&self) -> bool {
         !self.field.is_empty()
             && self.values.is_empty()
@@ -472,6 +499,7 @@ impl Node {
             _ => input.hz,
         };
         Sample {
+            choice: index,
             hz: out,
             parent,
             factor,
@@ -559,6 +587,13 @@ impl ClockGraph {
     fn data(&self, c: &ClockConfig) -> Value {
         let mut data = serde_json::to_value(&self.reset).unwrap();
         overlay(&mut data, &serde_json::to_value(c).unwrap());
+        for n in &self.nodes {
+            if let Some([field, lock]) = &n.legacy_mux {
+                if c.locked_nodes.contains(lock) && !c.locked_nodes.contains(&n.lock) {
+                    data[&n.field] = data[field].clone();
+                }
+            }
+        }
         data
     }
 
@@ -600,7 +635,7 @@ impl ClockGraph {
             .iter()
             .find(|n| !field.is_empty() && (n.field == field || n.tune == field))
             .ok_or("未知时钟参数")?;
-        if c.locked_nodes.contains(&changed.lock) {
+        if c.locked_nodes.contains(changed.lock_key(c)) {
             return Err(format!("{} 已锁定", changed.label));
         }
         let mut value = value;
@@ -616,6 +651,9 @@ impl ClockGraph {
             value = changed.numeric_value_json(raw);
         } else if !changed.values.contains(&value) {
             return Err("不支持该时钟参数".into());
+        }
+        if self.nodes.iter().any(|n| n.conflicting_locks(c)) {
+            return Err("共享时钟源的锁定值冲突，请先解锁。".into());
         }
         let mut data = self.data(c);
         data[field] = value;
@@ -634,7 +672,7 @@ impl ClockGraph {
                     }
                     data[&osc.field] = json!(data[field] == mux.values[i]);
                 } else if field == osc.field {
-                    if c.locked_nodes.contains(&mux.lock) {
+                    if c.locked_nodes.contains(mux.lock_key(c)) {
                         return Err(format!("{} 已锁定", mux.label));
                     }
                     data[&mux.field] = if data[field] == true {
@@ -664,7 +702,7 @@ impl ClockGraph {
             let mut sample = n.sample_with(idx, raw, hz, &samples, &self.nodes);
             if changed.kind == Kind::Osc && data[field] == false && sample.hz == 0.0 {
                 if let Some(fallback) = &n.fallback {
-                    if c.locked_nodes.contains(&n.lock) {
+                    if c.locked_nodes.contains(n.lock_key(c)) {
                         return Err(format!("{} 已锁定，请先解锁。", n.label));
                     }
                     let alternative = n
@@ -678,7 +716,7 @@ impl ClockGraph {
             }
             // A shared divider may have disjoint legal ranges for different inputs.
             if !n.bypass.is_empty() && !n.valid(sample) && !sample.bypass && n.field != field {
-                if c.locked_nodes.contains(&n.lock) {
+                if c.locked_nodes.contains(n.lock_key(c)) {
                     return Err(format!("{} 分频已锁定，当前时钟源不可用", n.label));
                 }
                 if let Some((i, s)) = (0..n.values.len())
@@ -689,6 +727,7 @@ impl ClockGraph {
                     sample = s;
                 }
             }
+            n.sync_alias(&mut data);
             samples.push(sample);
         }
         let system = self.index(&self.profile.system).unwrap();
@@ -719,6 +758,9 @@ impl ClockGraph {
         let usb_id = self.profile.usb.as_deref();
         for (i, n) in self.nodes.iter().enumerate() {
             let mut errors = vec![];
+            if n.conflicting_locks(c) {
+                errors.push("共享时钟源的锁定值冲突，请先解锁。".into());
+            }
             let field = &data[&n.field];
             let numeric = n.numeric_control();
             let index = if numeric {
@@ -814,6 +856,7 @@ impl ClockGraph {
             });
             let mut view = json!(n);
             view["id"] = json!(n.id);
+            view["lock"] = json!(n.lock_key(c));
             view["value"] = field.clone();
             view["allowed"] = json!(allowed);
             view["bypassed"] = json!(s.bypass);

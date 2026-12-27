@@ -9,6 +9,10 @@ fn imported_pll_and_shared_bus_targets() {
         ("STM32G431CBTx", 160.0, true),
         ("STM32L476RGTx", 80.0, true),
         ("STM32N657X0HxQ", 800.0, false),
+        ("STM32N657X0HxQ", 600.0, false),
+        ("STM32MP157CAAx", 600., false),
+        ("STM32MP257FAIx", 1000., false),
+        ("CH32H417MEU6", 399., true),
         ("STM32H743VIT6", 400.0, true),
         ("CH32V307VCT6", 96.0, true),
         ("CH32V003F4P6", 8.0, false),
@@ -18,7 +22,25 @@ fn imported_pll_and_shared_bus_targets() {
         let mut cfg = g.reset();
         cfg.target_tolerance_pct = 0.0;
         cfg.target_sysclk_mhz = mhz;
+        let start = std::time::Instant::now();
         let result = g.solve(&cfg, usb, None);
+        if part == "STM32N657X0HxQ" {
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(5),
+                "N6 search took {:?}",
+                start.elapsed()
+            );
+        }
+        assert!(result.found, "{part} {}", result.message);
+        let device = crate::database::all_summaries()
+            .iter()
+            .find(|s| s.part_number == part)
+            .unwrap();
+        let d = resolve_device_with_variant(&device.id, None).unwrap();
+        let mut p = create_unsaved_project(d.id.clone(), None, vec![]).unwrap();
+        p.clock_config = serde_json::from_value(json!(result.config)).unwrap();
+        let ev = g.evaluate(&d, &p);
+        assert!(ev.issues.is_empty(), "{part} {:?}", ev.issues);
         assert_eq!(result.actual_sysclk_mhz, mhz, "{part}: {}", result.message);
         if usb {
             assert_eq!(result.actual_usb_mhz, Some(48.0));
@@ -151,4 +173,181 @@ fn inheritance_and_signal_cycles_are_rejected() {
     library["stm32f103"]["nodes"]["AHB"]["inputs"] = json!(["APB1"]);
     let layouts = serde_json::from_str(include_str!("../../../clock-models/layouts.json")).unwrap();
     assert!(matches!(compile(library,layouts),Err(e) if e.contains("cycle")));
+}
+
+#[test]
+fn invalid_locks_never_get_replaced_by_defaults() {
+    for (part, lock) in [("STM32F103C8T6", "PLLN"), ("CH569W", "PLLP")] {
+        let g = lookup(part, None).unwrap();
+        let mut c = g.reset();
+        if lock == "PLLN" {
+            c.plln = 18;
+            c.target_sysclk_mhz = 16.;
+        } else {
+            c.pllp = 17;
+        }
+        c.locked_nodes.push(lock.into());
+        let r = g.solve(&c, false, None);
+        assert!(!r.found, "{part}");
+        assert_eq!(json!(r.config), json!(c));
+        c.locked_nodes.clear();
+        assert!(g.solve(&c, false, None).found, "{part}");
+    }
+    let device = crate::database::all_summaries()
+        .iter()
+        .find(|s| s.part_number == "CH645F")
+        .unwrap();
+    let d = resolve_device_with_variant(&device.id, None).unwrap();
+    assert!(d.clock_spec.is_some());
+    assert!(for_device(&d).is_none());
+    let mut c = create_unsaved_project(d.id.clone(), None, vec![])
+        .unwrap()
+        .clock_config;
+    c.pllp = 0;
+    c.locked_nodes.push("PLLP".into());
+    assert!(!crate::clock::solve_clock(&d, &c, false).found);
+}
+
+#[test]
+fn repair_overclocked_dividers_without_changing_locked_inputs() {
+    for (part, field, bad, good) in [
+        ("CH569W", "pllp", 3, 4),
+        ("STM32N657X0HxQ", "ic1_div", 1, 2),
+    ] {
+        let g = lookup(part, None).unwrap();
+        let mut data = g.data(&g.reset());
+        data[field] = json!(bad);
+        let mut c: ClockConfig = serde_json::from_value(data).unwrap();
+        c.locked_nodes = g
+            .nodes
+            .iter()
+            .filter(|n| n.field != field && !n.field.is_empty())
+            .map(|n| n.lock.clone())
+            .collect();
+        let r = g.solve(&c, false, None);
+        assert!(r.found, "{part} {}", r.message);
+        assert_eq!(g.data(&r.config)[field], good);
+        c.locked_nodes.push(
+            g.nodes
+                .iter()
+                .find(|n| n.field == field)
+                .unwrap()
+                .lock
+                .clone(),
+        );
+        assert!(!g.solve(&c, false, None).found);
+    }
+}
+
+#[test]
+fn application_clock_sources_and_flexgen_dividers() {
+    for part in ["STM32MP131AAEx", "STM32MP157CAAx"] {
+        let g = lookup(part, None).unwrap();
+        let c = g.reset();
+        assert_eq!(g.nodes[g.index("CSI").unwrap()].hz, 4e6);
+        for id in ["PLL1_M", "PLL2_MUX"] {
+            assert_eq!(
+                g.nodes[g.index(id).unwrap()].parents,
+                [g.index("PLL1_MUX").unwrap()]
+            );
+        }
+        assert!(g.edit(&c, "pll1_source", json!("CSI")).is_err());
+        let mut old = c.clone();
+        old.extra.insert("pll2_source".into(), json!("HSI_DIV"));
+        old.locked_nodes.push("PLL2_MUX".into());
+        assert!(g.edit(&old, "pll1_source", json!("HSE")).is_err());
+        assert_eq!(g.data(&old)["pll1_source"], "HSI_DIV");
+        let device = crate::database::all_summaries()
+            .iter()
+            .find(|s| s.part_number == part)
+            .unwrap();
+        let d = resolve_device_with_variant(&device.id, None).unwrap();
+        let mut p = create_unsaved_project(d.id.clone(), None, vec![]).unwrap();
+        p.clock_config = serde_json::from_value(json!(old)).unwrap();
+        let graph = g.evaluate(&d, &p).graph.unwrap();
+        assert_eq!(
+            graph["controls"][g.index("PLL1_MUX").unwrap()]["lock"],
+            "PLL2_MUX"
+        );
+        old.locked_nodes.push("PLL1_MUX".into());
+        assert!(!g.solve(&old, false, None).found);
+        old.locked_nodes.clear();
+        let result = g.solve(&old, false, None);
+        assert!(result.found);
+        assert_eq!(
+            result.config.extra["pll1_source"],
+            result.config.extra["pll2_source"]
+        );
+        for field in ["pll3_source", "pll4_source"] {
+            assert!(g.edit(&c, field, json!("CSI")).is_ok());
+        }
+    }
+    for part in ["STM32MP211AALx", "STM32MP231AAJx", "STM32MP257FAIx"] {
+        let g = lookup(part, None).unwrap();
+        let c = g.reset();
+        assert_eq!(
+            g.nodes[g.index("XBAR_FINDIV").unwrap()].parents,
+            [g.index("XBAR_PREDIV").unwrap()]
+        );
+        let mut old = g.edit(&c, "xbar_source", json!("HSE")).unwrap();
+        old.targets_hz.insert("XBAR_FINDIV".into(), 40e6);
+        old.targets_hz.insert("XBAR0".into(), 40e6);
+        old.locked_nodes.push("XBAR0".into());
+        assert!(g.edit(&old, "xbar_prediv", json!(2)).is_err());
+        let r = g.solve(&old, false, None);
+        assert!(r.found, "{part} {}", r.message);
+        assert_eq!(r.config.extra["xbar_findiv"], 1);
+        for div in [1, 2, 4, 1024, 3, 8, 1023] {
+            assert_eq!(
+                g.edit(&c, "xbar_prediv", json!(div)).is_ok(),
+                matches!(div, 1 | 2 | 4 | 1024),
+                "{part} /{div}"
+            );
+        }
+        assert!(g.edit(&c, "xbar_source", json!("PLL1")).is_err());
+        assert!(g.edit(&c, "xbar_findiv", json!(64)).is_ok());
+        assert!(g.edit(&c, "xbar_findiv", json!(65)).is_err());
+    }
+}
+
+#[test]
+fn sysplldiv_applies_to_alternate_wch_sources() {
+    for part in ["CH32V407RET6", "CH32V467RET6"] {
+        let g = lookup(part, None).unwrap();
+        let c = g
+            .edit(&g.reset(), "sysclk_source", json!("USBHS480"))
+            .unwrap();
+        let c = g.edit(&c, "syspll_div", json!(2)).unwrap();
+        assert_eq!(c.target_sysclk_mhz, 120.);
+        assert!(g.edit(&c, "syspll_div", json!(8)).is_ok());
+        assert!(g.edit(&c, "syspll_div", json!(9)).is_err());
+    }
+}
+
+#[test]
+fn rising_core_frequency_repairs_unconstrained_buses() {
+    for (part, mhz, div) in [("CH32H417MEU6", 400., 4), ("STM32N657X0HxQ", 800., 2)] {
+        let g = lookup(part, None).unwrap();
+        let mut c = g.reset();
+        if part.starts_with("CH") {
+            c.extra.insert("pll_src_div".into(), json!(4));
+        } else {
+            c.extra.insert("ic2_div".into(), json!(8));
+        }
+        c.ahb_div = 1;
+        c.target_sysclk_mhz = mhz;
+        c.target_tolerance_pct = 0.;
+        let r = g.solve(&c, false, None);
+        assert!(r.found, "{part} {}", r.message);
+        assert_eq!(r.config.ahb_div, div);
+        c.locked_nodes.push(
+            g.nodes
+                .iter()
+                .find(|n| n.field == "ahb_div")
+                .unwrap()
+                .lock
+                .clone(),
+        );
+        assert!(!g.solve(&c, false, None).found, "{part}");
+    }
 }

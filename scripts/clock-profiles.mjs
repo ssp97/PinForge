@@ -229,7 +229,7 @@ function application(info, examples, max) {
     const n = g.nodes, d = g.defaults;
     high(g, 64, 24, [4, 40]);
     d.hse_enabled = true;
-    n.CSI = osc(64, "CSI oscillator");
+    n.CSI = osc(4, "CSI oscillator");
     n.HSI_DIV = div("HSI", [1, 2, 4, 8], "hsi_div", "HSI_DIV");
     d.hsi_div = 1;
     const pllDefaults = [
@@ -241,14 +241,22 @@ function application(info, examples, max) {
     for (let k = 1; k <= 4; k++) {
       const p = `pll${k}`, [m, nValue, frac, pdiv] = pllDefaults[k - 1];
       const maxN = k <= 2 ? 100 : 200;
-      n[`PLL${k}_MUX`] = mux(["HSI_DIV", "HSE", "CSI"], `${p}_source`, `PLL${k} source`, "HSE");
-      n[`PLL${k}_M`] = numDiv(`PLL${k}_MUX`, `${p}_m`, `PLL${k} · M`, 1, 64, {fit: true});
+      // RCC_RCK12SELR is shared. Only PLL3/4 can take CSI.
+      const source = k <= 2 ? "PLL1_MUX" : `PLL${k}_MUX`;
+      if (k !== 2) n[source] = mux(k === 1 ? ["HSI_DIV","HSE"] : ["HSI_DIV","HSE","CSI"],
+        `${p}_source`, k === 1 ? "PLL1/2 source" : `PLL${k} source`, "HSE");
+      if (k === 2) {
+        n.PLL1_MUX.legacy_mux = ["pll2_source", "PLL2_MUX"];
+        n.PLL2_MUX = out(source, "PLL2 reference");
+      }
+      n[`PLL${k}_M`] = numDiv(k === 2 ? "PLL2_MUX" : source, `${p}_m`, `PLL${k} · M`, 1, 64, {fit: true});
       n[`PLL${k}_N`] = numMul(`PLL${k}_M`, `${p}_n`, `PLL${k} · N`, 25, maxN, {fit: true});
       n[`PLL${k}_FRAC`] = numMul(`PLL${k}_M`, `${p}_fracv`, `PLL${k} · FRACV`, 0, 8191,
         {fit: true, fit_fine: true, scale: 1 / 8192});
       n[`PLL${k}_SUM`] = add([`PLL${k}_N`, `PLL${k}_FRAC`], `PLL${k} · Σ`);
       n[`PLL${k}_P`] = numDiv(`PLL${k}_SUM`, `${p}_p`, `PLL${k} · P`, 1, 128, {fit: true});
-      Object.assign(d, { [`${p}_source`]: "HSE", [`${p}_m`]: m,
+      if (k !== 2) d[`${p}_source`] = "HSE";
+      Object.assign(d, { [`${p}_m`]: m,
         [`${p}_n`]: nValue, [`${p}_fracv`]: frac, [`${p}_p`]: pdiv });
     }
     n.MPU_DIV = div("PLL1_P", [2, 4, 8, 16], "mpu_div", "MPUDIV");
@@ -298,9 +306,11 @@ function application(info, examples, max) {
       Object.assign(d, { [`${p}_source`]: "HSE", [`${p}_fbdiv`]: 30, [`${p}_fracin`]: 0,
         [`${p}_frefdiv`]: 1, [`${p}_postdiv1`]: 1, [`${p}_postdiv2`]: 1 });
     }
-    n.XBAR_SRC = mux(["PLL4", "PLL1"], "xbar_source", "XBAR0 source", "PLL4");
-    n.XBAR_FINDIV = numDiv("XBAR_SRC", "xbar_findiv", "XBAR0 · FINDIV", 1, 64, {fit: true});
-    n.XBAR0 = numDiv("XBAR_FINDIV", "xbar_prediv", "XBAR0 · PREDIV", 1, 1024, {fit: true});
+    // RM0457 §21: FLEXGEN routes PLL4..8 and oscillators, not the CPU PLL.
+    n.XBAR_SRC = mux(["PLL4", "HSI", "HSE"], "xbar_source", "XBAR0 source", "PLL4");
+    n.XBAR_PREDIV = {...div("XBAR_SRC", [1,2,4,1024], "xbar_prediv", "XBAR0 · PREDIV"), lock:"XBAR0"};
+    n.XBAR_FINDIV = numDiv("XBAR_PREDIV", "xbar_findiv", "XBAR0 · FINDIV", 1, 64);
+    n.XBAR0 = out("XBAR_FINDIV", "XBAR0");
     n.LSMCU = div("XBAR0", [1, 2], "lsmcu_div", "LSMCU clock");
     for (let i = 1; i <= 5; i++) {
       n[`APB${i}`] = div("LSMCU", [1, 2, 4, 8, 16], `apb${i}_div`, `APB${i}`);
@@ -440,10 +450,11 @@ export function wch(info, registers, sdk) {
     n.USBSS320=osc(320,"USBSS PLL · 320 MHz");
     n.ETH333=osc(333,"ETH PLL · 333 MHz");
     n.PLL_MUX=mux(["HSI","HSE"],"pll_source","PLL source","HSI");
-    n.PLL_DIV=numDiv("PLL_MUX","syspll_div","SYSPLLDIV",1,64,{fit:true});
-    n.PLL=mul("PLL_DIV",[8,9,10,11,12,12.5,13,13.5,14,14.5,15,15.5,16,16.5,17,17.5,18,18.5,19,19.5,20,21,22,24,26,28,30,32,34,36,38,40],"syspll_mul","SYSPLL",500);
+    n.PLL=mul("PLL_MUX",[8,9,10,11,12,12.5,13,13.5,14,14.5,15,15.5,16,16.5,17,17.5,18,18.5,19,19.5,20,21,22,24,26,28,30,32,34,36,38,40],"syspll_mul","SYSPLL",500);
     n.SYSPLL_SEL=mux(["PLL","USBHS480","ETH500","USBSS320","ETH333"],"sysclk_source","SYSCLK selection","PLL");
-    n.SYSCLK=out("SYSPLL_SEL","SYSCLK",500);
+    // CFGR2.SYSPLLDIV is a three-bit, zero-based divider after SYSPLLSRC.
+    n.PLL_DIV=div("SYSPLL_SEL",range(1,8),"syspll_div","SYSPLLDIV");
+    n.SYSCLK=out("PLL_DIV","SYSCLK",500);
     n.AHB=div("SYSCLK",ahb,"ahb_div","HCLK · CPU",200);
     n.APB1=div("AHB",apb,"apb1_div","APB1");
     n.APB2=div("AHB",apb,"apb2_div","APB2");

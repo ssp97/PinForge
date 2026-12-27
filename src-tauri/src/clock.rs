@@ -753,6 +753,25 @@ pub fn solve_clock(
     let lock_pllp = current.locked_nodes.contains(&"PLLP".to_string());
     let lock_pllq = current.locked_nodes.contains(&"PLLQ".to_string());
 
+    // A legacy project may carry divisors from a different hardware profile.
+    for (name, locked, valid) in [
+        ("PLLM", lock_pllm, (spec.pllm_range.0..=spec.pllm_range.1).contains(&current.pllm)),
+        ("PLLN", lock_plln, (spec.plln_range.0..=spec.plln_range.1).contains(&current.plln)),
+        ("PLLP", lock_pllp, spec.pllp_options.contains(&current.pllp)),
+        ("PLLQ", lock_pllq, spec.pllq_options.contains(&current.pllq)),
+    ] {
+        if locked && !valid {
+            return ClockSolveResult {
+                found: false,
+                config: current.clone(),
+                actual_sysclk_mhz: 0.0,
+                actual_usb_mhz: None,
+                changes: vec![],
+                message: format!("已锁定的 {name} 超出范围，请先解除锁定或修正参数。"),
+            };
+        }
+    }
+
     let m_range = if lock_pllm {
         current.pllm..=current.pllm
     } else {
