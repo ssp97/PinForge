@@ -43,6 +43,14 @@ function low(g,lsi=32) {
     RTC:{...out("RTC_MUX","RTC"),unit:1000},
   });
 }
+function wchLow(g) {
+  Object.assign(g.nodes,{
+    LSI:{kind:"osc",hz:32000,label:"LSI RC · 32 kHz"},
+    LSE:{kind:"osc",hz:32768,label:"LSE · 32.768 kHz",field:"lse_enabled",tune:"lse_khz",pins:"OSC_LSE",solve:true,unit:1000},
+    CK32K:{...mux(["LSE","LSI"],"rtc_source","CK32K 源选择","LSI"),required:true},
+    RTC:{...out("CK32K","RTC"),unit:1000},
+  });
+}
 function system(g,max,inputs=["HSE","PLL","HSI"]) {
   g.nodes.SYS_MUX=mux(inputs,"sysclk_source","System Clock Mux","HSI");
   g.nodes.SYSCLK=out("SYS_MUX","SYSCLK",max);
@@ -387,11 +395,21 @@ function enumNumbers(names, prefix) {
   return (names??[]).filter(s=>s.startsWith(prefix)).map(s=>Number(s.slice(prefix.length).replace("_","."))).filter(Number.isFinite);
 }
 
+function e8051Outputs(g, max) {
+  const n=g.nodes;
+  n.HCLK=out("SYS_DIV","HCLK · Fsys",max);
+  n.CORE=out("HCLK","CPU");
+  n.BUS=out("HCLK","SFR / 总线");
+  n.PERIPH=out("HCLK","外设时钟");
+  g.system="HCLK";
+}
+
 export function wch(info, registers, sdk) {
   const {tree,family}=info, fields=registers[tree] ?? {};
+  const part=(info.part||"").toUpperCase();
   const ref="ch32-data · RCC "+tree+" / WCH ";
   if (["v003","v00x","ch641","x0"].includes(tree)) {
-    const direct=tree==="x0", ext=/^CH32V/.test(family);
+    const direct=tree==="x0", ext=/^CH32V/.test(family) || /^CH32M006/.test(part);
     const source=tree==="v003"?"ch32v003":tree==="v00x"?"ch32v002_004_005_006_007":
       tree==="ch641"?"ch641":family==="CH643"?"ch643":"ch32x035";
     const freq=Math.max(...sdk[source].rates);
@@ -535,6 +553,224 @@ export function wch(info, registers, sdk) {
     n.CORE=out("SYSCLK","CPU");
     Object.assign(d,{hse_enabled:false,hse_mhz:30,pll_source:"PLL_DIV",osc_source:"OSC_2M",
       sysclk_source:"PLL",pllp:4,osc_div:1});
+    return g;
+  }
+  if (tree==="CH572") {
+    const g=base("CH572DS1 §6.3 · CH572/CH570",100,"auto"), n=g.nodes, d=g.defaults;
+    n.HSE=osc(32,"HSE · 固定 32 MHz 晶振");
+    n.LSI=osc(0.032,"LSI RC · 32 kHz (24~42 kHz)");
+    n.PLL=mul("HSE",[18.75],null,"PLL × 18.75 · 600 MHz",600);
+    n.SYS_MUX=mux(["HSE","PLL","LSI"],"sysclk_source","系统时钟源","HSE");
+    n.SYS_DIV=div("SYS_MUX",range(2,32),"pllp","HCLK 分频",100);
+    n.SYS_DIV.bypass="LSI";
+    n.SYS_DIV.ranges=[...bounds(1,16),...bounds(18.75,100)];
+    n.HCLK=out("SYS_DIV","HCLK · Fsys",100);
+    n.CORE=out("HCLK","CPU · DMA");
+    n.BUS=out("HCLK","总线 / RAM");
+    n.PERIPH=out("HCLK","外设");
+    n.IWDG=out("LSI","IWDG · LSI"); n.IWDG.unit=1000;
+    n.RTC=out("LSI","RTC · LSI"); n.RTC.unit=1000;
+    if(info.usb){
+      n.USB_DIV=div("PLL",[25],null,"USB 中间时钟 · PLL / 25",24);
+      n.PERIPH_USB=mul("USB_DIV",[2],null,"USB FS · 48 MHz",48);
+      g.usb="PERIPH_USB"; g.usb_source="PLL";
+    }
+    Object.assign(d,{hse_enabled:true,hse_mhz:32,pllp:6,sysclk_source:"PLL",target_sysclk_mhz:100});
+    g.system="HCLK";
+    return g;
+  }
+  if (tree==="CH584") {
+    const g=base("CH585DS1 §6.3 · CH584/CH585",78,"auto"), n=g.nodes, d=g.defaults;
+    wchLow(g);
+    n.HSE=osc(32,"HSE · X32MI/X32MO · 32 MHz");
+    n.HSI=osc(16,"HSI · 16 MHz");
+    n.HSE_HALF=div("HSE",[2],null,"HSE / 2");
+    n.OSC32M_MUX={...mux(["HSE_HALF","HSI"],"osc32m_sel","CK32M / CK16M 与 PLL 参考源","HSI"),keys:["HSE","HSI"]};
+    n.PLL=mul("OSC32M_MUX",[39],null,"PLL × 39 · 624 MHz",624);
+    n.PLL_DIV2=div("PLL",[2],null,"PLL / 2 · 312 MHz",312);
+    n.DIV_SRC={...mux(["HSE","HSI","PLL_DIV2"],"sys_div_source","分频输入选择","PLL"),keys:["HSE","HSI","PLL"]};
+    n.SYS_DIV=div("DIV_SRC",range(2,32),"pllp","HCLK 分频",78);
+    n.SYS_MUX={...mux(["CK32K","HSE","HSI","SYS_DIV"],"sysclk_source","系统时钟源","PLL"),keys:["CK32K","HSE","HSI","PLL"]};
+    n.HCLK=out("SYS_MUX","HCLK · Fsys",78);
+    n.CORE=out("HCLK","CPU · DMA");
+    n.IWDG=out("LSI","IWDG · LSI"); n.IWDG.unit=1000;
+    if(info.usb){
+      n.PERIPH_USB=div("PLL",[13],null,"USB FS · PLL / 13",48);
+      g.usb="PERIPH_USB"; g.usb_source="PLL";
+    }
+    if(part.startsWith("CH585")){
+      n.USBPLL=osc(480,"USB HS PLL · 480 MHz");
+      n.PERIPH_USBHS=out("USBPLL","USB HS · 480 MHz",480);
+    }
+    Object.assign(d,{hse_enabled:true,hse_mhz:32,lse_enabled:false,rtc_source:"LSI",osc32m_sel:"HSE",
+      sys_div_source:"PLL",pllp:4,sysclk_source:"PLL",target_sysclk_mhz:78});
+    g.system="HCLK";
+    return g;
+  }
+  if (tree==="CH587") {
+    const g=base("CH587DS1 §6.3 · CH586/CH587",124.8,"auto"), n=g.nodes, d=g.defaults;
+    wchLow(g);
+    n.HSE=osc(32,"HSE · X32MI/X32MO · 32 MHz");
+    n.HSI=osc(16,"HSI · 16 MHz");
+    n.HSE_HALF=div("HSE",[2],null,"HSE / 2");
+    n.OSC32M_MUX={...mux(["HSE_HALF","HSI"],"osc32m_sel","CK32M / CK16M 与 PLL 参考源","HSI"),keys:["HSE","HSI"]};
+    n.PLL=mul("OSC32M_MUX",[30,39],"plln","PLL × 30 / 39 · 480 / 624 MHz",624);
+    n.DIV_SRC={...mux(["HSE","HSI","PLL"],"sys_div_source","分频输入选择","PLL"),keys:["HSE","HSI","PLL"]};
+    n.SYS_DIV=div("DIV_SRC",range(2,32),"pllp","HCLK 分频",124.8);
+    n.SYS_MUX={...mux(["CK32K","HSE","HSI","SYS_DIV"],"sysclk_source","系统时钟源","PLL"),keys:["CK32K","HSE","HSI","PLL"]};
+    n.HCLK=out("SYS_MUX","HCLK · Fsys",124.8);
+    n.CORE=out("HCLK","CPU · DMA");
+    n.IWDG=out("LSI","IWDG · LSI"); n.IWDG.unit=1000;
+    if(info.usb){
+      n.PERIPH_USB=div("PLL",[10,13],"usb_div","USB FS · PLL / 10 或 / 13",48);
+      g.usb="PERIPH_USB"; g.usb_source="PLL";
+    }
+    if(part.startsWith("CH587")){
+      n.USBPLL=osc(480,"USB HS PLL · 480 MHz");
+      n.PERIPH_USBHS=out("USBPLL","USB HS · 480 MHz",480);
+      if(part==="CH587W") n.PERIPH_PD=out("HCLK","USB PD · HCLK 域门控");
+    }
+    Object.assign(d,{hse_enabled:true,hse_mhz:32,lse_enabled:false,rtc_source:"LSI",osc32m_sel:"HSE",
+      sys_div_source:"PLL",plln:39,pllp:5,usb_div:13,sysclk_source:"PLL",target_sysclk_mhz:124.8});
+    g.system="HCLK";
+    return g;
+  }
+  if (tree==="CH595") {
+    const g=base("CH595DS1 / CH596DS1 §6.3",80,"auto"), n=g.nodes, d=g.defaults;
+    wchLow(g);
+    n.HSE=osc(32,"HSE · X32MI/X32MO · 32 MHz");
+    n.HSI=osc(16,"HSI · 16 MHz");
+    n.HSE_HALF=div("HSE",[2],null,"HSE / 2");
+    n.OSC32M_MUX={...mux(["HSE_HALF","HSI"],"osc32m_sel","CK32M / CK16M 与 PLL 参考源","HSI"),keys:["HSE","HSI"]};
+    n.PLL=mul("OSC32M_MUX",[30],null,"PLL × 30 · 480 MHz",480);
+    n.DIV_SRC={...mux(["HSE","HSI","PLL"],"sys_div_source","分频输入选择","PLL"),keys:["HSE","HSI","PLL"]};
+    n.SYS_DIV=div("DIV_SRC",range(2,32),"pllp","HCLK 分频",80);
+    n.SYS_MUX={...mux(["CK32K","HSE","HSI","SYS_DIV"],"sysclk_source","系统时钟源","PLL"),keys:["CK32K","HSE","HSI","PLL"]};
+    n.HCLK=out("SYS_MUX","HCLK · Fsys",80);
+    n.CORE=out("HCLK","CPU · DMA");
+    n.IWDG=out("LSI","IWDG · LSI"); n.IWDG.unit=1000;
+    if(info.usb){
+      n.PERIPH_USB=div("PLL",[10],null,"USB FS · PLL / 10",48);
+      g.usb="PERIPH_USB"; g.usb_source="PLL";
+    }
+    Object.assign(d,{hse_enabled:true,hse_mhz:32,lse_enabled:false,rtc_source:"LSI",osc32m_sel:"HSE",
+      sys_div_source:"PLL",pllp:6,sysclk_source:"PLL",target_sysclk_mhz:80});
+    g.system="HCLK";
+    return g;
+  }
+  if (tree==="CH577") {
+    const g=base("CH578DS1 §6.3 · CH577",32,"auto"), n=g.nodes, d=g.defaults;
+    wchLow(g);
+    n.HSI=osc(32,"HSI · 32 MHz");
+    n.HSE=osc(32,"HSE · 32 MHz 晶振");
+    n.REF_MUX=mux(["HSI","HSE"],"osc32m_xt","CK32M 源选择","HSI");
+    n.SYS_DIV=div("REF_MUX",range(2,32),"pllp","HCLK 分频",32);
+    n.SYS_MUX=mux(["CK32K","REF_MUX","SYS_DIV"],"sysclk_source","系统时钟源","REF_MUX");
+    n.HCLK=out("SYS_MUX","HCLK · Fsys",32);
+    n.CORE=out("HCLK","CPU · DMA");
+    n.IWDG=out("LSI","IWDG · LSI"); n.IWDG.unit=1000;
+    Object.assign(d,{hse_enabled:true,hse_mhz:32,lse_enabled:false,rtc_source:"LSI",osc32m_xt:"HSI",
+      pllp:5,sysclk_source:"REF_MUX",target_sysclk_mhz:32});
+    g.system="HCLK";
+    return g;
+  }
+  if (tree==="CH579") {
+    const g=base("CH578DS1 / CH579DS1 §6.3 · CH578/CH579",40,"auto"), n=g.nodes, d=g.defaults;
+    wchLow(g);
+    n.HSI=osc(32,"HSI · 32 MHz");
+    n.HSE=osc(32,"HSE · 32 MHz 晶振");
+    n.REF_MUX=mux(["HSI","HSE"],"osc32m_xt","CK32M 源选择","HSI");
+    n.PLL=mul("REF_MUX",[15],null,"PLL × 15 · 480 MHz",480);
+    n.DIV_SRC={...mux(["REF_MUX","PLL"],"sys_div_source","分频输入选择","PLL"),keys:["REF_MUX","PLL"]};
+    n.SYS_DIV=div("DIV_SRC",range(2,32),"pllp","HCLK 分频",40);
+    n.SYS_MUX={...mux(["CK32K","REF_MUX","SYS_DIV"],"sysclk_source","系统时钟源","PLL"),keys:["CK32K","REF_MUX","PLL"]};
+    n.HCLK=out("SYS_MUX","HCLK · Fsys",40);
+    n.CORE=out("HCLK","CPU · DMA");
+    n.IWDG=out("LSI","IWDG · LSI"); n.IWDG.unit=1000;
+    if(info.usb){
+      n.PERIPH_USB=div("PLL",[10],null,"USB FS · PLL / 10",48);
+      g.usb="PERIPH_USB"; g.usb_source="PLL";
+    }
+    if(info.eth) n.PERIPH_ETH=div("PLL",[8],null,"Ethernet · PLL / 8 · 60 MHz",60);
+    Object.assign(d,{hse_enabled:true,hse_mhz:32,lse_enabled:false,rtc_source:"LSI",osc32m_xt:"HSI",
+      sys_div_source:"PLL",pllp:12,sysclk_source:"PLL",target_sysclk_mhz:40});
+    g.system="HCLK";
+    return g;
+  }
+  if (tree==="e8051-a") {
+    const g=base("CH543DS1 §6.1 · CH541/CH543",24,"auto"), n=g.nodes, d=g.defaults;
+    n.OSC=osc(48,"Fosc · 内部 48 MHz");
+    n.SYS_DIV=div("OSC",[128,16,4,3,2],"pllp","Fsys 分频",24);
+    e8051Outputs(g,24);
+    if(info.usb){ n.PERIPH_USB=out("OSC","USB FS · Fosc 48 MHz",48); g.usb="PERIPH_USB"; }
+    Object.assign(d,{pllp:2,target_sysclk_mhz:24});
+    return g;
+  }
+  if (tree==="e8051-b") {
+    const g=base("CH547DS1 / CH552DS1 §6.1 · E8051",32,"auto"), n=g.nodes, d=g.defaults;
+    n.HSI24=osc(24,"HSI · 24 MHz RC");
+    n.HSE={...osc(24,"HSE · 外部晶振 6~24 MHz"),field:"hse_enabled",tune:"hse_mhz",pins:"OSC_HSE",solve:true,ranges:bounds(6,24)};
+    n.OSC_MUX=mux(["HSI24","HSE"],"osc_source","Fosc 选择","HSI24");
+    n.PLL=mul("OSC_MUX",[4],null,"PLL × 4 · 96 MHz",96);
+    n.SYS_DIV=div("PLL",[512,128,32,8,6,4,3],"pllp","Fsys 分频",32);
+    e8051Outputs(g,32);
+    if(info.usb){ n.PERIPH_USB=div("PLL",[2],null,"USB FS · Fpll / 2",48); g.usb="PERIPH_USB"; g.usb_source="PLL"; }
+    Object.assign(d,{hse_enabled:false,hse_mhz:24,osc_source:"HSI24",pllp:3,target_sysclk_mhz:32});
+    return g;
+  }
+  if (tree==="e8051-c") {
+    const g=base("CH552DS1 §6.1 · CH551/CH552/CH554",24,"auto"), n=g.nodes, d=g.defaults;
+    n.HSI24=osc(24,"HSI · 24 MHz RC");
+    n.HSE={...osc(24,"HSE · 外部晶振 6~25 MHz"),field:"hse_enabled",tune:"hse_mhz",pins:"OSC_HSE",solve:true,ranges:bounds(6,25)};
+    n.OSC_MUX=mux(["HSI24","HSE"],"osc_source","Fosc 选择","HSI24");
+    n.PLL=mul("OSC_MUX",[4],null,"PLL × 4 · 96 MHz",96);
+    n.SYS_DIV=div("PLL",[512,128,32,16,8,6,4],"pllp","Fsys 分频",24);
+    e8051Outputs(g,24);
+    if(info.usb){ n.PERIPH_USB=div("PLL",[2],null,"USB FS · Fpll / 2",48); g.usb="PERIPH_USB"; g.usb_source="PLL"; }
+    Object.assign(d,{hse_enabled:false,hse_mhz:24,osc_source:"HSI24",pllp:4,target_sysclk_mhz:24});
+    return g;
+  }
+  if (tree==="e8051-d") {
+    const g=base("CH558DS1 / CH559DS1 §6.1",56,"auto"), n=g.nodes, d=g.defaults;
+    n.HSI12=osc(12,"HSI · 12 MHz RC");
+    n.HSE={...osc(12,"HSE · 外部晶振 4~20 MHz"),field:"hse_enabled",tune:"hse_mhz",pins:"OSC_HSE",solve:true,ranges:bounds(4,20)};
+    n.OSC_MUX=mux(["HSI12","HSE"],"osc_source","Fosc 选择","HSI12");
+    n.PLL=numMul("OSC_MUX","plln","PLL 倍频",1,31,{fit:true,lock:"PLLN",max:350});
+    n.PLL.ranges=bounds(24,350);
+    n.SYS_DIV=numDiv("PLL","pllp","Fsys 分频",1,32,{fit:true,lock:"PLLP",max:56});
+    if(info.usb){
+      n.PERIPH_USB=numDiv("PLL","usb_div","USB · Fpll / Kusb",1,8,{fit:true,lock:"USB4XDIV",max:48});
+      g.usb="PERIPH_USB"; g.usb_source="PLL";
+    }
+    e8051Outputs(g,56);
+    Object.assign(d,{hse_enabled:false,hse_mhz:12,osc_source:"HSI12",plln:28,pllp:6,usb_div:7,target_sysclk_mhz:56});
+    return g;
+  }
+  if (tree==="mini-6m") {
+    const g=base("WCH 极简汇编系列 · 内置 6 MHz RC",6,"auto","partial"), n=g.nodes, d=g.defaults;
+    n.OSC=osc(6,"内部 RC · 6 MHz");
+    n.HCLK=out("OSC","SCLK",6);
+    n.CORE=out("HCLK","CPU");
+    d.target_sysclk_mhz=6;
+    g.system="HCLK";
+    return g;
+  }
+  if (tree==="mini-12m") {
+    const g=base("WCH CH531 简介/框图 · 12/6 MHz 档",12,"auto","partial"), n=g.nodes, d=g.defaults;
+    n.OSC=osc(12,"内部振荡器 / PLL · 6/12 MHz 档");
+    n.HCLK=out("OSC","SCLK",12);
+    n.CORE=out("HCLK","CPU");
+    d.target_sysclk_mhz=12;
+    g.system="HCLK";
+    return g;
+  }
+  if (tree==="mini-12m-xtal") {
+    const g=base("WCH CH532 简介/框图 · 内置/外部 XI-XO",12,"auto","partial"), n=g.nodes, d=g.defaults;
+    n.OSC=osc(12,"内置时钟 / 外部 XI-XO（频率范围未公开）");
+    n.HCLK=out("OSC","SCLK",12);
+    n.CORE=out("HCLK","CPU");
+    d.target_sysclk_mhz=12;
+    g.system="HCLK";
     return g;
   }
 }

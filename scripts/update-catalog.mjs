@@ -18,6 +18,7 @@
 import { curatedWch, STM32_CANONICAL_ID_MAP, parseAttrMap, expandRefName, parseSimpleYaml } from "./catalog-input.mjs";
 import { buildClocks } from "./build-clocks.mjs";
 import { frequencyLimit } from "./clock-profiles.mjs";
+import { WCH_EXTRA_VARIANTS, WCH_EXTRA_SERIES } from "./wch-extra-data.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
@@ -70,7 +71,7 @@ const OUT_DIR = path.join(ROOT, "src-tauri", "data");
 const DO_PULL = process.argv.includes("--pull");
 
 // Hand-curated IDs in src-tauri/src/catalog.rs that we preserve directly (avoid duplicate rows)
-const HAND_CURATED_SKIP_CH32 = new Set(curatedWch.map(d=>d.part_number));
+const HAND_CURATED_SKIP_CH32 = new Set(curatedWch.map(d=>String(d.part_number).toUpperCase()));
 function runGit(cmd, cwd) {
   execSync(cmd, { cwd, stdio: "inherit" });
 }
@@ -242,7 +243,8 @@ function classifyPackageType(pkgName) {
 }
 
 function parsePinCountFromPackage(pkgName, fallbackCount) {
-  const m = (pkgName || "").match(/(\d+)/);
+  const sot = String(pkgName || "").match(/SOT23-(\d+)/i);
+  const m = sot || (pkgName || "").match(/(\d+)/);
   if (m) {
     const n = parseInt(m[1], 10);
     if (n >= 4 && n <= 600) return n;
@@ -577,9 +579,12 @@ function buildPeripheralSpecsFromMap(instSignals, ipVersions = new Map()) {
       if (hasRmii) caps.push("rmii");
       if (hasMii) caps.push("mii");
       if (!hasRmii && !hasMii) {
-        // e.g. CH32 10M built-in PHY (TXP/TXN/RXP/RXN)
+        // Built-in PHY packages expose analog TX/RX pairs instead of RMII/MII.
         if (info.builtinEthPhy) {
-          caps.push("builtin_10m_phy", "rmii");
+          const ethCaps = Array.isArray(info.builtinEthCaps) && info.builtinEthCaps.length > 0
+            ? info.builtinEthCaps
+            : ["builtin_10m_phy"];
+          caps.push(...ethCaps, "rmii");
         } else {
           continue;
         }
@@ -832,13 +837,15 @@ const wchBleMaxMHz = new Map(Object.values(clockProfiles)
   .filter(profile => profile.extends === "wch-ble")
   .flatMap(profile => profile.prefixes.map(prefix => [prefix, profile.nodes.HCLK.max / 1e6])));
 
-function buildCh32ClockSpec(partNumber, maxFreqMhz, hasPins) {
+function buildCh32ClockSpec(partNumber, maxFreqMhz, hasPins, clock) {
   const u = partNumber.toUpperCase();
   const maxSys = maxFreqMhz || 48;
+  const tree = clock?.tree;
 
-  // CH32V002..007 / CH32M007 / CH641 use PA1/PA2 for external crystal (PD1 is 1-wire SWIO!)
-  if (/^CH32V00\d|^CH32M007|^CH641/.test(u)) {
-    const hsePins = hasPins.has("PA1") && hasPins.has("PA2") ? ["PA1", "PA2"] : [];
+  // CH32V002..007 / CH32M006/007 / CH641 use PA1/PA2 for external crystal (PD1 is 1-wire SWIO!)
+  // CH32M007 has no HSE crystal pins.
+  if (/^CH32V00\d|^CH32M00[67]|^CH641/.test(u)) {
+    const hsePins = !u.startsWith("CH32M007") && hasPins.has("PA1") && hasPins.has("PA2") ? ["PA1", "PA2"] : [];
     return {
       hsi_mhz: 24.0,
       lsi_khz: 128.0,
@@ -900,6 +907,152 @@ function buildCh32ClockSpec(partNumber, maxFreqMhz, hasPins) {
       usb_requires_48mhz: !u.startsWith("CH571K"), usb_tolerance_pct: 0.25,
     };
   }
+
+  const lsePins = hasPins.has("PA10") && hasPins.has("PA11") ? ["PA10", "PA11"] : [];
+  const pllp2to32 = Array.from({ length: 31 }, (_, i) => i + 2);
+  const pllp1to32 = Array.from({ length: 32 }, (_, i) => i + 1);
+
+  // CH572 / CH570: HSE 32MHz -> PLL x18.75 = 600MHz, Fsys 18.75..100MHz, USB = 600/25*2 = 48MHz.
+  if (tree === "CH572") {
+    return {
+      hsi_mhz: 0, lsi_khz: 32,
+      hse_min_mhz: 32, hse_max_mhz: 32, hse_default_mhz: 32,
+      hse_pins: [], lse_pins: [],
+      max_sysclk_mhz: maxSys, max_ahb_mhz: maxSys, max_apb1_mhz: maxSys, max_apb2_mhz: maxSys,
+      vco_min_mhz: 600, vco_max_mhz: 600,
+      pllm_range: [1, 1], plln_range: [1, 1], pllp_options: pllp2to32, pllq_options: [25],
+      usb_requires_48mhz: !!clock?.usb, usb_tolerance_pct: 0.25,
+    };
+  }
+  // CH584 / CH585: HSE 32MHz (or HSI 16MHz) -> PLL x39 = 624MHz, Fsys up to 78MHz, USB = 624/13.
+  if (tree === "CH584") {
+    return {
+      hsi_mhz: 16, lsi_khz: 32,
+      hse_min_mhz: 32, hse_max_mhz: 32, hse_default_mhz: 32,
+      hse_pins: [], lse_pins: lsePins,
+      max_sysclk_mhz: maxSys, max_ahb_mhz: maxSys, max_apb1_mhz: maxSys, max_apb2_mhz: maxSys,
+      vco_min_mhz: 624, vco_max_mhz: 624,
+      pllm_range: [1, 1], plln_range: [39, 39], pllp_options: pllp2to32, pllq_options: [13],
+      usb_requires_48mhz: !!clock?.usb, usb_tolerance_pct: 0.25,
+    };
+  }
+  // CH586 / CH587: PLL x30 (480MHz) or x39 (624MHz), Fsys up to 124.8MHz, USB = 480/10 or 624/13.
+  if (tree === "CH587") {
+    return {
+      hsi_mhz: 16, lsi_khz: 32,
+      hse_min_mhz: 32, hse_max_mhz: 32, hse_default_mhz: 32,
+      hse_pins: [], lse_pins: lsePins,
+      max_sysclk_mhz: maxSys, max_ahb_mhz: maxSys, max_apb1_mhz: maxSys, max_apb2_mhz: maxSys,
+      vco_min_mhz: 480, vco_max_mhz: 624,
+      pllm_range: [1, 1], plln_range: [30, 39], pllp_options: pllp2to32, pllq_options: [10, 13],
+      usb_requires_48mhz: !!clock?.usb, usb_tolerance_pct: 0.25,
+    };
+  }
+  // CH595 / CH596: PLL = 16MHz x 30 = 480MHz, Fsys up to 80MHz, USB = PLL/10.
+  if (tree === "CH595") {
+    return {
+      hsi_mhz: 16, lsi_khz: 32,
+      hse_min_mhz: 32, hse_max_mhz: 32, hse_default_mhz: 32,
+      hse_pins: [], lse_pins: lsePins,
+      max_sysclk_mhz: maxSys, max_ahb_mhz: maxSys, max_apb1_mhz: maxSys, max_apb2_mhz: maxSys,
+      vco_min_mhz: 480, vco_max_mhz: 480,
+      pllm_range: [1, 1], plln_range: [30, 30], pllp_options: pllp2to32, pllq_options: [10],
+      usb_requires_48mhz: !!clock?.usb, usb_tolerance_pct: 0.25,
+    };
+  }
+  // CH577: no PLL; CK32M direct or divided down, Fsys up to 32MHz.
+  if (tree === "CH577") {
+    return {
+      hsi_mhz: 32, lsi_khz: 32,
+      hse_min_mhz: 32, hse_max_mhz: 32, hse_default_mhz: 32,
+      hse_pins: [], lse_pins: lsePins,
+      max_sysclk_mhz: maxSys, max_ahb_mhz: maxSys, max_apb1_mhz: maxSys, max_apb2_mhz: maxSys,
+      vco_min_mhz: 32, vco_max_mhz: 32,
+      pllm_range: [1, 1], plln_range: [1, 1], pllp_options: pllp2to32, pllq_options: [1],
+      usb_requires_48mhz: false, usb_tolerance_pct: 0.25,
+    };
+  }
+  // CH578 / CH579: CK32M -> PLL x15 = 480MHz, Fsys up to 40MHz, USB = PLL/10.
+  if (tree === "CH579") {
+    return {
+      hsi_mhz: 32, lsi_khz: 32,
+      hse_min_mhz: 32, hse_max_mhz: 32, hse_default_mhz: 32,
+      hse_pins: [], lse_pins: lsePins,
+      max_sysclk_mhz: maxSys, max_ahb_mhz: maxSys, max_apb1_mhz: maxSys, max_apb2_mhz: maxSys,
+      vco_min_mhz: 480, vco_max_mhz: 480,
+      pllm_range: [1, 1], plln_range: [15, 15], pllp_options: pllp2to32, pllq_options: [10],
+      usb_requires_48mhz: !!clock?.usb, usb_tolerance_pct: 0.25,
+    };
+  }
+  // E8051 templates A..D (CH54x/CH55x)
+  if (tree === "e8051-a") {
+    return {
+      hsi_mhz: 48, lsi_khz: 0,
+      hse_min_mhz: 0, hse_max_mhz: 0, hse_default_mhz: 0,
+      hse_pins: [], lse_pins: [],
+      max_sysclk_mhz: maxSys, max_ahb_mhz: maxSys, max_apb1_mhz: maxSys, max_apb2_mhz: maxSys,
+      vco_min_mhz: 48, vco_max_mhz: 48,
+      pllm_range: [1, 1], plln_range: [1, 1], pllp_options: [128, 16, 4, 3, 2], pllq_options: [1],
+      usb_requires_48mhz: !!clock?.usb, usb_tolerance_pct: 0.25,
+    };
+  }
+  if (tree === "e8051-b") {
+    return {
+      hsi_mhz: 24, lsi_khz: 0,
+      hse_min_mhz: 6, hse_max_mhz: 24, hse_default_mhz: 24,
+      hse_pins: [], lse_pins: [],
+      max_sysclk_mhz: maxSys, max_ahb_mhz: maxSys, max_apb1_mhz: maxSys, max_apb2_mhz: maxSys,
+      vco_min_mhz: 96, vco_max_mhz: 96,
+      pllm_range: [1, 1], plln_range: [4, 4], pllp_options: [512, 128, 32, 8, 6, 4, 3], pllq_options: [2],
+      usb_requires_48mhz: !!clock?.usb, usb_tolerance_pct: 0.25,
+    };
+  }
+  if (tree === "e8051-c") {
+    return {
+      hsi_mhz: 24, lsi_khz: 0,
+      hse_min_mhz: 6, hse_max_mhz: 25, hse_default_mhz: 24,
+      hse_pins: [], lse_pins: [],
+      max_sysclk_mhz: maxSys, max_ahb_mhz: maxSys, max_apb1_mhz: maxSys, max_apb2_mhz: maxSys,
+      vco_min_mhz: 96, vco_max_mhz: 96,
+      pllm_range: [1, 1], plln_range: [4, 4], pllp_options: [512, 128, 32, 16, 8, 6, 4], pllq_options: [2],
+      usb_requires_48mhz: !!clock?.usb, usb_tolerance_pct: 0.25,
+    };
+  }
+  if (tree === "e8051-d") {
+    return {
+      hsi_mhz: 12, lsi_khz: 0,
+      hse_min_mhz: 4, hse_max_mhz: 20, hse_default_mhz: 12,
+      hse_pins: [], lse_pins: [],
+      max_sysclk_mhz: maxSys, max_ahb_mhz: maxSys, max_apb1_mhz: maxSys, max_apb2_mhz: maxSys,
+      vco_min_mhz: 24, vco_max_mhz: 350,
+      pllm_range: [1, 1], plln_range: [1, 31], pllp_options: pllp1to32, pllq_options: [1, 8],
+      usb_requires_48mhz: !!clock?.usb, usb_tolerance_pct: 0.25,
+    };
+  }
+  // Mini RISC families: internal RC only, partial path.
+  if (tree === "mini-6m") {
+    return {
+      hsi_mhz: 6, lsi_khz: 0,
+      hse_min_mhz: 0, hse_max_mhz: 0, hse_default_mhz: 0,
+      hse_pins: [], lse_pins: [],
+      max_sysclk_mhz: maxSys, max_ahb_mhz: maxSys, max_apb1_mhz: maxSys, max_apb2_mhz: maxSys,
+      vco_min_mhz: 6, vco_max_mhz: 6,
+      pllm_range: [1, 1], plln_range: [1, 1], pllp_options: [1], pllq_options: [1],
+      usb_requires_48mhz: false, usb_tolerance_pct: 1.0,
+    };
+  }
+  if (tree === "mini-12m" || tree === "mini-12m-xtal") {
+    return {
+      hsi_mhz: 12, lsi_khz: 0,
+      hse_min_mhz: 0, hse_max_mhz: 0, hse_default_mhz: 0,
+      hse_pins: [], lse_pins: [],
+      max_sysclk_mhz: maxSys, max_ahb_mhz: maxSys, max_apb1_mhz: maxSys, max_apb2_mhz: maxSys,
+      vco_min_mhz: 12, vco_max_mhz: 12,
+      pllm_range: [1, 1], plln_range: [1, 1], pllp_options: [1], pllq_options: [1],
+      usb_requires_48mhz: false, usb_tolerance_pct: 1.0,
+    };
+  }
+
   // CH56x / CH57x / CH58x / CH59x / CH645 use dedicated XI/XO crystal pins (not GPIO PD0/PD1 or PA1/PA2)
   if (/^CH5\d|^CH645/.test(u)) {
     return {
@@ -926,7 +1079,7 @@ function buildCh32ClockSpec(partNumber, maxFreqMhz, hasPins) {
   }
   // CH32V103 / V20x / V30x / L103 / F103 / F20x / M030 / M103 / H4 / X305 / X315
   const hsePins = hasPins.has("PD0") && hasPins.has("PD1") ? ["PD0", "PD1"] : [];
-  const lsePins = hasPins.has("PC14") && hasPins.has("PC15") ? ["PC14", "PC15"] : [];
+  const lsePinsOld = hasPins.has("PC14") && hasPins.has("PC15") ? ["PC14", "PC15"] : [];
   const isHigh = maxSys >= 120;
   return {
     hsi_mhz: 8.0,
@@ -935,7 +1088,7 @@ function buildCh32ClockSpec(partNumber, maxFreqMhz, hasPins) {
     hse_max_mhz: 32.0,
     hse_default_mhz: 8.0,
     hse_pins: hsePins,
-    lse_pins: lsePins,
+    lse_pins: lsePinsOld,
     max_sysclk_mhz: maxSys,
     max_ahb_mhz: maxSys,
     max_apb1_mhz: isHigh ? Math.min(72.0, maxSys / 2) : Math.min(48.0, maxSys),
@@ -1653,6 +1806,8 @@ function findWchKicadSymbol(syms, partNumber, pkgPinCount) {
     CH32X034F8U6: "CH32X035F8U6",
     CH32L103F7P6: "CH32L103F8P6",
     CH32M007K8U7: "CH32V007K8U",
+    CH548G: "CH549G",
+    CH586X: "CH586W",
   };
   const aliasKey = aliases[u];
   if (aliasKey && syms.has(aliasKey)) {
@@ -1666,15 +1821,19 @@ function findWchKicadSymbol(syms, partNumber, pkgPinCount) {
 }
 
 function classifyWchKicadPin(rawName) {
+  // KiCad names can nest alternates such as HO1(PA3/T1C1); flatten both
+  // separators so the GPIO token is still discovered.
   const tokens = rawName
+    .replace(/[()]/g, "/")
+    .replace(/,/g, "/")
     .split("/")
     .map((t) => t.trim())
     .filter(Boolean);
 
-  // Extract GPIO token (PA0..PG24, or CH641 PB3H/PB4H)
+  // Extract GPIO token (PA0..PG24, E8051 P0.0..P7.7, or CH641 PB3H/PB4H)
   let gpioTok = null;
   for (const t of tokens) {
-    if (/^P[A-G]\d{1,2}$/.test(t)) {
+    if (/^P(?:[A-G]\d{1,2}|\d\.\d)$/.test(t)) {
       gpioTok = t;
       break;
     }
@@ -1696,7 +1855,7 @@ function classifyWchKicadPin(rawName) {
   if (/^(GND|VSS|VSSA)/.test(primary)) {
     return { kind: "ground", gpioName: primary, otherTokens: [] };
   }
-  if (/^(VDD|VIO|VDDA|VBAT|VDCID|VDCIA|VSW|VINTA|V12|V33|V5|VIN5|VHV|VREF\+|AVDD|DVDD|VSDIO)/.test(primary)) {
+  if (/^(VDD|VIO|VDDA|VBAT|VDCID|VDCIA|VSW|VINTA|V12|V33|V5|VIN5|VHV|VREF\+|AVDD|DVDD|VSDIO|VCC|VPP|PVDD|V3)/.test(primary)) {
     return { kind: "power", gpioName: primary, otherTokens: [] };
   }
   if (/^(NRST|RST#?|RESET)$/.test(primary)) {
@@ -1726,28 +1885,42 @@ function parseWchKicadAltToken(rawTok, partUpper) {
     return "RM_1";
   };
 
-  // UART: TXD0..3 / RXD0..3 (+ _ / _2 / _3), CH645 TX1..2 / RX1..2
-  let m = tok.match(/^(TXD|RXD)(\d)(_(\d)?)?$/);
+  // UART: TXD/RXD and TX/RX with optional instance and optional remap suffix (_ / __ / _2 / _3).
+  // A bare TXD/TX/RXD/RX maps to UART0 (E8051 and CH32M007).
+  let m = tok.match(/^(TXD|RXD)(\d)?(_+(\d)?)?$/);
   if (m) {
     return {
-      instance: `UART${m[2]}`,
+      instance: `UART${m[2] || "0"}`,
       signal: m[1] === "TXD" ? "TX" : "RX",
       ptype: "UART",
       category: "peripheral",
       remapCode: parseRemapSuffix(Boolean(m[3]), m[4]),
     };
   }
-  m = tok.match(/^(TX|RX)(\d)(_(\d)?)?$/);
+  m = tok.match(/^(TX|RX)(\d)?(_+(\d)?)?$/);
   if (m) {
     return {
-      instance: `UART${m[2]}`,
+      instance: `UART${m[2] || "0"}`,
       signal: m[1],
       ptype: "UART",
       category: "peripheral",
       remapCode: parseRemapSuffix(Boolean(m[3]), m[4]),
     };
   }
-  m = tok.match(/^(CTS|RTS)(\d)?(_(\d)?)?$/);
+  // CH572/CH570 abbreviate UART remap groups as T/T1..T7 and R/R1..R7.
+  if (/^CH57[02]/.test(partUpper)) {
+    m = tok.match(/^([TR])([1-7])?$/);
+    if (m) {
+      return {
+        instance: "UART0",
+        signal: m[1] === "T" ? "TX" : "RX",
+        ptype: "UART",
+        category: "peripheral",
+        remapCode: `RM_${m[2] || "0"}`,
+      };
+    }
+  }
+  m = tok.match(/^(CTS|RTS)(\d)?(_+(\d)?)?$/);
   if (m) {
     return {
       instance: `UART${m[2] || "0"}`,
@@ -1758,20 +1931,64 @@ function parseWchKicadAltToken(rawTok, partUpper) {
     };
   }
 
-  // SPI: SCK/SCK0/1/2, MOSI/1/2, MISO/1/2, SCS/1/2 (+ _ / _2)
-  m = tok.match(/^(SCK|MOSI|MISO|SCS)(\d)?(_(\d)?)?$/);
+  // SPI: SCK/SCK0/1/2, MOSI/1/2, MISO/1/2, SCS/NSS (+ _ / _2 / __)
+  m = tok.match(/^(SCK|MOSI|MISO|SCS|NSS)(\d)?(_+(\d)?)?$/);
   if (m) {
     return {
       instance: `SPI${m[2] || "0"}`,
-      signal: m[1] === "SCS" ? "NSS" : m[1],
+      signal: m[1] === "SCS" || m[1] === "NSS" ? "NSS" : m[1],
       ptype: "SPI",
       category: "peripheral",
       remapCode: parseRemapSuffix(Boolean(m[3]), m[4]),
     };
   }
 
-  // I2C: SCL/SDA (+ optional instance 1..5 + _ / _2 / _3)
-  m = tok.match(/^(SCL|SDA)(\d)?(_(\d)?)?$/);
+  // QSPI (CH586/CH587): dedicated quad-SPI controller; QSCSX/QSIOX* are ignored.
+  if (tok === "QSCK") {
+    return { instance: "QSPI", signal: "SCK", ptype: "SPI", category: "peripheral", remapCode: null };
+  }
+  if (tok === "QSCS") {
+    return { instance: "QSPI", signal: "NSS", ptype: "SPI", category: "peripheral", remapCode: null };
+  }
+  m = tok.match(/^QSIO([0-3])$/);
+  if (m) {
+    return { instance: "QSPI", signal: `IO${m[1]}`, ptype: "SPI", category: "peripheral", remapCode: null };
+  }
+
+  // I2C on CH572/CH570: one controller; SCL/SDA = RM_0, SCL1..3/SDA1..3 = RM_1..3.
+  if (/^CH57[02]/.test(partUpper)) {
+    m = tok.match(/^(SCL|SDA)([1-3])?$/);
+    if (m) {
+      return {
+        instance: "I2C0",
+        signal: m[1],
+        ptype: "I2C",
+        category: "peripheral",
+        remapCode: `RM_${m[2] || "0"}`,
+      };
+    }
+  }
+
+  // I2C on E8051 (CH54x/CH55x): one controller; SCL0..3/SDA0..3 = RM_0..3,
+  // MSCL/MSDA = RM_4, bare SCL/SDA = RM_0, SCL_/SDA_ = RM_1.
+  if (/^CH5[45]\d/.test(partUpper)) {
+    if (tok === "MSCL") return { instance: "I2C0", signal: "SCL", ptype: "I2C", category: "peripheral", remapCode: "RM_4" };
+    if (tok === "MSDA") return { instance: "I2C0", signal: "SDA", ptype: "I2C", category: "peripheral", remapCode: "RM_4" };
+    m = tok.match(/^(SCL|SDA)([0-3])?(_+(\d)?)?$/);
+    if (m) {
+      const remap = m[2] !== undefined ? `RM_${m[2]}` : m[3] ? "RM_1" : "RM_0";
+      return {
+        instance: "I2C0",
+        signal: m[1],
+        ptype: "I2C",
+        category: "peripheral",
+        remapCode: remap,
+      };
+    }
+  }
+
+  // Remaining families: SCL/SDA (+ optional instance + _ / _2 / _3)
+  m = tok.match(/^(SCL|SDA)(\d)?(_+(\d)?)?$/);
   if (m) {
     return {
       instance: `I2C${m[2] || "0"}`,
@@ -1782,17 +1999,27 @@ function parseWchKicadAltToken(rawTok, partUpper) {
     };
   }
 
-  // USB FS / USB2 FS / USB HS
-  if (tok === "UD+" || tok === "UDP") {
+  // USB FS / USB2 FS / USB HS.
+  // Mini 6 MHz family pins with UD+/UD- (CH521..CH527) are Type-C PD only, not a USB data controller.
+  if (/^CH52[1257]/.test(partUpper) && (tok === "UD+" || tok === "UD-" || tok === "UDP" || tok === "UDM")) {
+    return null;
+  }
+  if (tok === "UD+" || tok === "UDP" || tok === "DP") {
     return { instance: "USBFS", signal: "DP", ptype: "USB_FS", category: "peripheral", remapCode: null };
   }
-  if (tok === "UD-" || tok === "UDM") {
+  if (tok === "UD-" || tok === "UDM" || tok === "DM") {
     return { instance: "USBFS", signal: "DM", ptype: "USB_FS", category: "peripheral", remapCode: null };
   }
   if (tok === "U2D+") {
+    if (/^CH58[57]/.test(partUpper)) {
+      return { instance: "USBHS", signal: "DP", ptype: "USB_HS", category: "peripheral", remapCode: null };
+    }
     return { instance: "USBFS2", signal: "DP", ptype: "USB_FS", category: "peripheral", remapCode: null };
   }
   if (tok === "U2D-") {
+    if (/^CH58[57]/.test(partUpper)) {
+      return { instance: "USBHS", signal: "DM", ptype: "USB_HS", category: "peripheral", remapCode: null };
+    }
     return { instance: "USBFS2", signal: "DM", ptype: "USB_FS", category: "peripheral", remapCode: null };
   }
   if (tok === "USB2DP") {
@@ -1802,12 +2029,13 @@ function parseWchKicadAltToken(rawTok, partUpper) {
     return { instance: "USBHS", signal: "DM", ptype: "USB_HS", category: "peripheral", remapCode: null };
   }
 
-  // Ethernet (CH565 / CH569)
+  // Ethernet (CH565 / CH569 RMII/MII, CH578 / CH579 10M PHY)
   const ethMap = {
     ETXD0: "TXD0", ETXD1: "TXD1", ETXD2: "TXD2", ETXD3: "TXD3",
     ETXEN: "TX_EN", ETXC: "TX_CLK", ETCKI: "REF_CLK",
     ERXD0: "RXD0", ERXD1: "RXD1", ERXD2: "RXD2", ERXD3: "RXD3",
     ERXDV: "CRS_DV", ERXC: "RX_CLK", EMDIO: "MDIO", EMDCK: "MDC",
+    "ER+": "RXP", "ER-": "RXN", "ET+": "TXP", "ET-": "TXN",
   };
   if (ethMap[tok]) {
     return { instance: "ETH", signal: ethMap[tok], ptype: "ETH", category: "peripheral", remapCode: null };
@@ -1835,22 +2063,33 @@ function parseWchKicadAltToken(rawTok, partUpper) {
     return { instance: "DVP", signal: dvpSig, ptype: "DCMI", category: "peripheral", remapCode: null };
   }
 
-  // PWM & Timers (CH57x/CH58x/CH59x/CH56x)
-  m = tok.match(/^PWM(\d+)(_(\d)?)?$/);
+  // PWM & Timers (CH57x/CH58x/CH59x/CH56x + E8051): bare PWM = CH0, bare TMR is ignored.
+  m = tok.match(/^PWM(\d+)?(_+(\d)?)?$/);
   if (m) {
     return {
       instance: "PWM",
-      signal: `CH${m[1]}`,
+      signal: `CH${m[1] || "0"}`,
       ptype: "PWM",
       category: "peripheral",
       remapCode: null,
     };
   }
-  m = tok.match(/^TMR(\d+)(_(\d)?)?$/);
+  m = tok.match(/^TMR(\d+)(_+(\d)?)?$/);
   if (m) {
     return {
       instance: `TMR${m[1]}`,
       signal: "CH1",
+      ptype: "PWM",
+      category: "peripheral",
+      remapCode: null,
+    };
+  }
+  // Advanced timer outputs: T1C2 / T1C2N -> TMR1 channel 2 capability.
+  m = tok.match(/^T(\d+)C(\d+)N?$/);
+  if (m) {
+    return {
+      instance: `TMR${m[1]}`,
+      signal: `CH${m[2]}`,
       ptype: "PWM",
       category: "peripheral",
       remapCode: null,
@@ -1862,7 +2101,9 @@ function parseWchKicadAltToken(rawTok, partUpper) {
   if (m) {
     return { instance: "ADC1", signal: `IN${m[1]}`, ptype: "ADC", category: "peripheral", remapCode: null };
   }
-  if (/^CH5[789]/.test(partUpper)) {
+  // CH57x/58x/59x, CH32M006/007, CH32X0xx and CH32V00x name ADC inputs A0..An.
+  // (A+/A-/AO op-amp pins and E8051 address bus lines stay unclassified.)
+  if (/^CH5[789]/.test(partUpper) || /^CH564/.test(partUpper) || /^CH32M00[67]/.test(partUpper) || /^CH32X0/.test(partUpper) || /^CH32V00/.test(partUpper)) {
     m = tok.match(/^A(\d{1,2})$/);
     if (m) {
       return { instance: "ADC1", signal: `IN${m[1]}`, ptype: "ADC", category: "peripheral", remapCode: null };
@@ -1873,7 +2114,7 @@ function parseWchKicadAltToken(rawTok, partUpper) {
   if (tok === "TIO" || tok === "DIO" || tok === "SWDIO" || tok === "SWD") {
     return { instance: "DEBUG", signal: "SWDIO", ptype: "DEBUG", category: "debug", remapCode: null };
   }
-  if (tok === "TCK" || tok === "DCK" || tok === "SWCLK" || tok === "SWC") {
+  if (tok === "TCK" || tok === "DCK" || tok === "SWCLK" || tok === "SWC" || tok === "SWCK") {
     return { instance: "DEBUG", signal: "SWCLK", ptype: "DEBUG", category: "debug", remapCode: null };
   }
   if (tok === "SWIO") {
@@ -1912,21 +2153,61 @@ function parseAllCh32Chips() {
     return parsed;
   }
 
-  const files = fs
+  const yamlFiles = fs
     .readdirSync(chipsDir)
     .filter((f) => f.endsWith(".yaml") && !f.startsWith("_"))
     .sort();
 
-  const devices = [];
-
-  for (const file of files) {
+  const entries = [];
+  const yamlByFile = new Map();
+  for (const file of yamlFiles) {
     const absPath = path.join(chipsDir, file);
     const chip = loadYaml(absPath);
     if (!chip || !chip.name) continue;
+    yamlByFile.set(file, chip);
+    entries.push({ chip, absPath });
+  }
+  for (const v of WCH_EXTRA_VARIANTS) {
+    const baseFile = path.basename(v.base);
+    const baseAbs = path.join(chipsDir, baseFile);
+    const base = yamlByFile.get(baseFile) || loadYaml(baseAbs);
+    if (!base) throw new Error(`WCH extra variant ${v.part}: missing base ${v.base}`);
+    const chip = JSON.parse(JSON.stringify(base));
+    chip.name = v.part;
+    chip.packages = [{ name: v.part, package: v.package }];
+    chip._raw = { ...(base._raw || {}), ...(v.raw || {}), "Part NO.": v.part, Package: v.package };
+    if (v.keywords) chip.keywords = [...v.keywords];
+    const core0 = Array.isArray(chip.cores) ? chip.cores[0] : null;
+    if (core0) {
+      if (Array.isArray(core0.include_peripherals) && Array.isArray(v.omitPeripherals)) {
+        core0.include_peripherals = core0.include_peripherals.filter((rel) =>
+          !v.omitPeripherals.some((o) => path.basename(rel) === path.basename(o) || rel === o));
+      }
+      if (Array.isArray(v.addPeripherals)) {
+        core0.include_peripherals = Array.isArray(core0.include_peripherals) ? core0.include_peripherals : [];
+        for (const p of v.addPeripherals) {
+          const rel = p.includes("/") ? p : `../peripherals/${p}`;
+          const full = path.resolve(path.dirname(baseAbs), rel);
+          if (!fs.existsSync(full)) throw new Error(`WCH extra variant ${v.part}: missing peripheral ${p}`);
+          if (!core0.include_peripherals.includes(rel)) core0.include_peripherals.push(rel);
+        }
+      }
+    }
+    chip._extra = { kind: "variant", restrictions: Array.isArray(v.restrictions) ? [...v.restrictions] : [] };
+    entries.push({ chip, absPath: baseAbs });
+  }
+  for (const s of WCH_EXTRA_SERIES) {
+    entries.push({ chip: JSON.parse(JSON.stringify(s)), absPath: path.join(chipsDir, `${s.name}.yaml`) });
+  }
 
+  const devices = [];
+
+  for (const { chip, absPath } of entries) {
     const raw = chip._raw || {};
-    const maxFreq = wchBleMaxMHz.get(chip.name) ?? frequencyLimit(null, chip.name.slice(0,8)) ??
-      parseFreqMhz(raw.Freq || (chip.product_type && chip.product_type.match(/(\d+)M/)?.[1]) || 48);
+    const maxFreq = chip._extra
+      ? parseFreqMhz(raw.Freq)
+      : (wchBleMaxMHz.get(chip.name) ?? frequencyLimit(null, chip.name.slice(0,8)) ??
+        parseFreqMhz(raw.Freq || (chip.product_type && chip.product_type.match(/(\d+)M/)?.[1]) || 48));
     let flashKb = parseSizeKb(raw.Flash);
     let ramKb = parseSizeKb(raw.SRAM);
 
@@ -1949,9 +2230,16 @@ function parseAllCh32Chips() {
     const [vMin, vMax] = parseVoltageRange(raw.VDD);
     const coreObj = Array.isArray(chip.cores) && chip.cores[0] ? chip.cores[0] : {};
     const coreNameRaw = coreObj.name || raw.Core || "qingke-rv32";
-    const coreLabel = coreNameRaw.toLowerCase().includes("cm")
-      ? "Arm Cortex-M3"
-      : `QingKe RISC-V (${coreNameRaw})`;
+    const coreLower = coreNameRaw.toLowerCase();
+    const coreLabel = /cortex-m0|^cm0/.test(coreLower)
+      ? "Arm Cortex-M0"
+      : /cortex-m3|^cm3?$/.test(coreLower)
+        ? "Arm Cortex-M3"
+        : /e8051|8051/.test(coreLower)
+          ? "1T 8051 (E8051)"
+          : /risc8|mini-risc/.test(coreLower)
+            ? "8-bit RISC"
+            : `QingKe RISC-V (${coreNameRaw})`;
 
     // Collect peripherals from chip + include_peripherals
     const rawPeripherals = [];
@@ -1968,13 +2256,19 @@ function parseAllCh32Chips() {
       }
     }
 
+    const isCh564Family = /^CH564/.test(String(chip.name || "").toUpperCase());
     const usb20hStr = String(raw.USB_20H || "");
     const hasBuiltinUsbHsPhy =
+      isCh564Family ||
       usb20hStr.includes("内置PHY") ||
       usb20hStr.toUpperCase().includes("H/D") ||
       (chip.keywords || []).includes("USBHS");
-    const ethRawStr = String(raw.Ethernet || "");
-    const hasBuiltin10mEth = ethRawStr.includes("10M");
+    const ethRawStr = String(raw.Ethernet || (isCh564Family ? "100M" : ""));
+    const builtinEthCaps = [
+      ...(ethRawStr.includes("10M") ? ["builtin_10m_phy"] : []),
+      ...(ethRawStr.includes("100M") ? ["builtin_100m_phy"] : []),
+    ];
+    const hasBuiltinEthPhy = builtinEthCaps.length > 0;
 
     // Aggregate pin -> functions and instance -> remap groups
     const pinFuncMap = new Map(); // gpio -> AlternateFunction[]
@@ -1991,7 +2285,8 @@ function parseAllCh32Chips() {
           ptype,
           signals: new Set(),
           builtinPhy: ptype === "USB_HS" && hasBuiltinUsbHsPhy,
-          builtinEthPhy: ptype === "ETH" && hasBuiltin10mEth,
+          builtinEthPhy: ptype === "ETH" && hasBuiltinEthPhy,
+          builtinEthCaps: ptype === "ETH" ? builtinEthCaps : [],
           remapByCode: new Map(), // remap_id -> { sig: pin }
         });
       }
@@ -2138,10 +2433,52 @@ function parseAllCh32Chips() {
           return { sp, idx, cls, pinId };
         });
 
-        // Parse KiCad alternate tokens (for chips without ch32-data pin maps, plus debug/clock detection)
+        const recordKicadAlt = (item, parsed) => {
+          if (!parsed || hasDetailedPins) return;
+          if (!kicadInstSignals.has(parsed.instance)) {
+            kicadInstSignals.set(parsed.instance, {
+              ptype: parsed.ptype,
+              signals: new Set(),
+              builtinPhy: parsed.ptype === "USB_HS" && hasBuiltinUsbHsPhy,
+              builtinEthPhy: parsed.ptype === "ETH" && hasBuiltinEthPhy,
+              builtinEthCaps: parsed.ptype === "ETH" ? builtinEthCaps : [],
+              remapByCode: new Map(),
+            });
+          }
+          const entry = kicadInstSignals.get(parsed.instance);
+          entry.signals.add(parsed.signal);
+          if (parsed.remapCode) {
+            if (!entry.remapByCode.has(parsed.remapCode)) entry.remapByCode.set(parsed.remapCode, {});
+            entry.remapByCode.get(parsed.remapCode)[parsed.signal] = item.pinId;
+          }
+          if (!kicadPinFuncs.has(item.pinId)) kicadPinFuncs.set(item.pinId, []);
+          const flist = kicadPinFuncs.get(item.pinId);
+          const dup = flist.some(
+            (f) =>
+              f.peripheral_instance === parsed.instance &&
+              f.signal === parsed.signal &&
+              f._remapCode === parsed.remapCode
+          );
+          if (!dup) {
+            flist.push({
+              signal: parsed.signal,
+              peripheral_instance: parsed.instance,
+              peripheral_type: parsed.ptype,
+              category: parsed.category,
+              remap_group: null,
+              _remapCode: parsed.remapCode,
+            });
+          }
+        };
+
+        // Parse KiCad alternate tokens (for chips without ch32-data pin maps, plus debug/clock detection).
+        // Special pins only contribute timer channels: CH32M006 exposes TMR1 outputs solely as
+        // SW1(T1C3)/SW2(T1C2) without a GPIO token, while other non-GPIO labels stay out of this pass.
         for (const item of classifiedPins) {
-          if (item.cls.kind !== "gpio") continue;
+          const isGpioPin = item.cls.kind === "gpio";
+          if (!isGpioPin && item.cls.kind !== "special") continue;
           for (const rawTok of item.cls.otherTokens) {
+            if (!isGpioPin && !/^T\d+C\d+N?$/i.test(rawTok.trim())) continue;
             const parsed = parseWchKicadAltToken(rawTok, uPart);
             if (!parsed) continue;
 
@@ -2162,41 +2499,30 @@ function parseAllCh32Chips() {
               continue;
             }
 
-            if (!hasDetailedPins) {
-              if (!kicadInstSignals.has(parsed.instance)) {
-                kicadInstSignals.set(parsed.instance, {
-                  ptype: parsed.ptype,
-                  signals: new Set(),
-                  builtinPhy: parsed.ptype === "USB_HS" && hasBuiltinUsbHsPhy,
-                  builtinEthPhy: parsed.ptype === "ETH" && hasBuiltin10mEth,
-                  remapByCode: new Map(),
-                });
-              }
-              const entry = kicadInstSignals.get(parsed.instance);
-              entry.signals.add(parsed.signal);
-              if (parsed.remapCode) {
-                if (!entry.remapByCode.has(parsed.remapCode)) entry.remapByCode.set(parsed.remapCode, {});
-                entry.remapByCode.get(parsed.remapCode)[parsed.signal] = item.pinId;
-              }
-              if (!kicadPinFuncs.has(item.pinId)) kicadPinFuncs.set(item.pinId, []);
-              const flist = kicadPinFuncs.get(item.pinId);
-              const dup = flist.some(
-                (f) =>
-                  f.peripheral_instance === parsed.instance &&
-                  f.signal === parsed.signal &&
-                  f._remapCode === parsed.remapCode
-              );
-              if (!dup) {
-                flist.push({
-                  signal: parsed.signal,
-                  peripheral_instance: parsed.instance,
-                  peripheral_type: parsed.ptype,
-                  category: parsed.category,
-                  remap_group: null,
-                  _remapCode: parsed.remapCode,
-                });
-              }
+            recordKicadAlt(item, parsed);
+          }
+        }
+
+        // Dedicated (non-GPIO) USB/Ethernet pins on CH564 and CH531 packages.
+        if (!hasDetailedPins) {
+          const miniPdOnly = /^CH52[1257]/.test(uPart);
+          const ethPinMap = { RXP: "RXP", RXN: "RXN", TXP: "TXP", TXN: "TXN" };
+          for (const item of classifiedPins) {
+            if (item.cls.kind !== "special") continue;
+            const tok = item.cls.gpioName.toUpperCase();
+            let parsed = null;
+            if (hasBuiltinUsbHsPhy && (tok === "UDM" || tok === "USB2DM")) {
+              parsed = { instance: "USBHS", signal: "DM", ptype: "USB_HS", category: "peripheral", remapCode: null };
+            } else if (hasBuiltinUsbHsPhy && (tok === "UDP" || tok === "USB2DP")) {
+              parsed = { instance: "USBHS", signal: "DP", ptype: "USB_HS", category: "peripheral", remapCode: null };
+            } else if (!miniPdOnly && (tok === "UDM" || tok === "UD-")) {
+              parsed = { instance: "USBFS", signal: "DM", ptype: "USB_FS", category: "peripheral", remapCode: null };
+            } else if (!miniPdOnly && (tok === "UDP" || tok === "UD+")) {
+              parsed = { instance: "USBFS", signal: "DP", ptype: "USB_FS", category: "peripheral", remapCode: null };
+            } else if (hasBuiltinEthPhy && ethPinMap[tok]) {
+              parsed = { instance: "ETH", signal: ethPinMap[tok], ptype: "ETH", category: "peripheral", remapCode: null };
             }
+            recordKicadAlt(item, parsed);
           }
         }
 
@@ -2260,6 +2586,8 @@ function parseAllCh32Chips() {
               peripheral_type: "GPIO",
               category: "gpio",
             });
+          }
+          if (item.cls.kind === "gpio" || !hasDetailedPins) {
             const srcFuncs = hasDetailedPins
               ? pinFuncMap.get(item.cls.gpioName) || []
               : kicadPinFuncs.get(item.pinId) || [];
@@ -2316,8 +2644,8 @@ function parseAllCh32Chips() {
               : Math.min(pkgTypicalGpio, hardMaxGpio);
 
         let gpioNames = [...pinFuncMap.keys()].sort((a, b) => {
-          const ma = a.match(/^P([A-Z])(\d+)$/);
-          const mb = b.match(/^P([A-Z])(\d+)$/);
+          const ma = a.match(/^P([A-Z])(\d+)$/) || a.match(/^P(\d)\.(\d)$/);
+          const mb = b.match(/^P([A-Z])(\d+)$/) || b.match(/^P(\d)\.(\d)$/);
           if (ma && mb) {
             if (ma[1] !== mb[1]) return ma[1].localeCompare(mb[1]);
             return parseInt(ma[2], 10) - parseInt(mb[2], 10);
@@ -2327,8 +2655,8 @@ function parseAllCh32Chips() {
 
         if (gpioNames.length > maxAllowedGpio) {
           const priorityScore = (g) => {
-            const m = g.match(/^P([A-Z])(\d+)$/);
-            const portRank = m ? m[1].charCodeAt(0) - 65 : 10;
+            const m = g.match(/^P([A-Z])(\d+)$/) || g.match(/^P(\d)\.(\d)$/);
+            const portRank = m ? (m[1] >= "A" && m[1] <= "Z" ? m[1].charCodeAt(0) - 65 : parseInt(m[1], 10)) : 10;
             const num = m ? parseInt(m[2], 10) : 99;
             const fnCount = (pinFuncMap.get(g) || []).length;
             return 100 + portRank * 30 + num - Math.min(fnCount, 12);
@@ -2417,7 +2745,7 @@ function parseAllCh32Chips() {
         }
       }
 
-      const clockSpec = buildCh32ClockSpec(partName, maxFreq, gpioSet);
+      const clockSpec = buildCh32ClockSpec(partName, maxFreq, gpioSet, chip.clock);
       if (clockSpec) {
         if (discoveredHseIn && discoveredHseOut) {
           clockSpec.hse_pins = [discoveredHseIn, discoveredHseOut];
@@ -2584,6 +2912,12 @@ function parseAllCh32Chips() {
         );
       }
 
+      if (chip._extra && Array.isArray(chip._extra.restrictions)) {
+        for (const r of chip._extra.restrictions) {
+          if (r && !restrictions.includes(r)) restrictions.push(r);
+        }
+      }
+
       devices.push({
         id: partName,
         part_number: partName,
@@ -2602,12 +2936,24 @@ function parseAllCh32Chips() {
         internal_mcu: null,
         variants: [],
         coverage: {
-          package: kicadSym ? "full" : hasEffectivePins ? "partial" : "missing",
-          pins: hasEffectivePins ? "full" : "missing",
-          conflict_rules: hasEffectivePins ? "full" : "missing",
-          clock_tree: hasEffectivePins ? "full" : "partial",
+          package: chip._extra
+            ? (kicadSym ? "full" : hasEffectivePins ? "partial" : "missing")
+            : (kicadSym ? "full" : hasEffectivePins ? "partial" : "missing"),
+          pins: chip._extra
+            ? (kicadSym ? "full" : hasEffectivePins ? "partial" : "missing")
+            : (hasEffectivePins ? "full" : "missing"),
+          conflict_rules: chip._extra
+            ? (kicadSym ? "full" : hasEffectivePins ? "partial" : "missing")
+            : (hasEffectivePins ? "full" : "missing"),
+          clock_tree: chip.clock?.tree?.startsWith("mini-")
+            ? "partial"
+            : hasEffectivePins ? "full" : "partial",
         },
-        data_source: kicadSym ? "ch32-rs/ch32-data + openwch/schpcb_lib" : "ch32-rs/ch32-data",
+        data_source: chip._extra
+          ? (kicadSym || hasEffectivePins
+              ? "official WCH selection table + datasheet + openwch/schpcb_lib"
+              : "official WCH selection table + datasheet")
+          : (kicadSym ? "ch32-rs/ch32-data + openwch/schpcb_lib" : "ch32-rs/ch32-data"),
         summary: `${chip.subfamily || chip.family || "WCH RISC-V MCU"} · ${maxFreq}MHz · ${flashKb}KB Flash / ${ramKb}KB RAM · ${pkgName}`,
         restrictions,
         peripherals: devPeripherals,

@@ -146,7 +146,10 @@ export function buildClocks({check=false,sdkDir,halDir,svdDir,draft}={}) {
     if(!id) {
       let graph=null;
       if(info) {
-        graph=stInfo?stm32(stInfo,st.examples,hal,part):wch({...info,usb:info.usb||!!(row.periph_counts?.usb_fs||row.periph_counts?.usb_hs)},ch.registers,sdk);
+        graph=stInfo?stm32(stInfo,st.examples,hal,part):wch({...info,
+          part,
+          usb: info.extra ? info.usb : (info.usb||!!(row.periph_counts?.usb_fs||row.periph_counts?.usb_hs))},
+          ch.registers,sdk);
       } else {
         const builder=vendorModules.get(vendorName);
         if(builder) graph=builder.resolve(row,vendorContext(row));

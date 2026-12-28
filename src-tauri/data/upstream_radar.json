@@ -1,13 +1,13 @@
 {
-  "generated_at": "2026-12-26T18:23:14.684Z",
-  "catalog_total": 6574,
+  "generated_at": "2026-12-28T12:12:00.824Z",
+  "catalog_total": 6669,
   "by_vendor": {
     "Microchip": 586,
     "Nuvoton (新唐)": 521,
     "STMicroelectronics": 3113,
     "Bouffalo Lab (博流)": 13,
     "TI": 568,
-    "WCH (沁恒)": 143,
+    "WCH (沁恒)": 238,
     "Infineon (英飞凌)": 548,
     "Espressif": 76,
     "GigaDevice (兆易创新)": 162,

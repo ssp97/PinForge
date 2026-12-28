@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { parseAttrMap, expandRefName, parseSimpleYaml, STM32_CANONICAL_ID_MAP } from "./catalog-input.mjs";
+import { wchExtraClockDevices } from "./wch-extra-data.mjs";
 
 const files = (dir, ext) => fs.readdirSync(dir).filter(f => f.endsWith(ext) && !f.startsWith("_")).sort();
 const read = file => fs.readFileSync(file, "utf8");
@@ -74,6 +75,10 @@ export function wchInputs(root) {
       devices.set(pkg.name,{family:chip.name.startsWith("CH32") ? chip.name.slice(0,8):chip.name.slice(0,5),
         tree:version ?? chip.name, divs, usb:!!chip._raw?.USB && chip._raw.USB !== "-"});
     }
+  }
+  for (const [part, info] of wchExtraClockDevices()) {
+    if (devices.has(part)) throw new Error("Duplicate WCH clock device " + part);
+    devices.set(part, info);
   }
   return {devices, registers};
 }

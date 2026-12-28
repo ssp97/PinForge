@@ -1,13 +1,13 @@
 {
   "totals": {
-    "main": 6576,
-    "partial": 0,
+    "main": 6659,
+    "partial": 12,
     "reference": 0,
     "generic": 2
   },
-  "entries": 6578,
-  "profiles": 448,
-  "matched": 6576,
+  "entries": 6673,
+  "profiles": 467,
+  "matched": 6671,
   "vendors": {
     "STMicroelectronics": {
       "entries": 3113,
@@ -17,9 +17,9 @@
       "generic": 0
     },
     "WCH (沁恒)": {
-      "entries": 143,
-      "main": 141,
-      "partial": 0,
+      "entries": 238,
+      "main": 224,
+      "partial": 12,
       "reference": 0,
       "generic": 2
     },
@@ -206,13 +206,19 @@
       "generic": 0
     },
     "CH32L103": {
-      "main": 6,
+      "main": 7,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "CH32M006": {
+      "main": 1,
       "partial": 0,
       "reference": 0,
       "generic": 0
     },
     "CH32M007": {
-      "main": 4,
+      "main": 5,
       "partial": 0,
       "reference": 0,
       "generic": 0
@@ -254,13 +260,13 @@
       "generic": 0
     },
     "CH32V006": {
-      "main": 5,
+      "main": 10,
       "partial": 0,
       "reference": 0,
       "generic": 0
     },
     "CH32V007": {
-      "main": 2,
+      "main": 4,
       "partial": 0,
       "reference": 0,
       "generic": 0
@@ -272,13 +278,13 @@
       "generic": 0
     },
     "CH32V203": {
-      "main": 11,
+      "main": 13,
       "partial": 0,
       "reference": 0,
       "generic": 0
     },
     "CH32V205": {
-      "main": 3,
+      "main": 4,
       "partial": 0,
       "reference": 0,
       "generic": 0
@@ -290,13 +296,13 @@
       "generic": 0
     },
     "CH32V303": {
-      "main": 4,
+      "main": 5,
       "partial": 0,
       "reference": 0,
       "generic": 0
     },
     "CH32V305": {
-      "main": 3,
+      "main": 4,
       "partial": 0,
       "reference": 0,
       "generic": 0
@@ -314,7 +320,7 @@
       "generic": 0
     },
     "CH32V407": {
-      "main": 3,
+      "main": 4,
       "partial": 0,
       "reference": 0,
       "generic": 0
@@ -338,7 +344,7 @@
       "generic": 0
     },
     "CH32X035": {
-      "main": 6,
+      "main": 7,
       "partial": 0,
       "reference": 0,
       "generic": 0
@@ -355,8 +361,134 @@
       "reference": 0,
       "generic": 0
     },
-    "CH564": {
+    "CH521": {
+      "main": 0,
+      "partial": 1,
+      "reference": 0,
+      "generic": 0
+    },
+    "CH522": {
+      "main": 0,
+      "partial": 2,
+      "reference": 0,
+      "generic": 0
+    },
+    "CH525": {
+      "main": 0,
+      "partial": 2,
+      "reference": 0,
+      "generic": 0
+    },
+    "CH527": {
+      "main": 0,
+      "partial": 1,
+      "reference": 0,
+      "generic": 0
+    },
+    "CH531": {
+      "main": 0,
+      "partial": 3,
+      "reference": 0,
+      "generic": 0
+    },
+    "CH532": {
+      "main": 0,
+      "partial": 3,
+      "reference": 0,
+      "generic": 0
+    },
+    "CH541": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "CH543": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "CH545": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "CH546": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "CH547": {
       "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "CH548": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "CH549": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "CH551": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "CH552": {
+      "main": 4,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "CH554": {
+      "main": 4,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "CH555": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "CH556": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "CH557": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "CH558": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "CH559": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "CH564": {
+      "main": 5,
       "partial": 0,
       "reference": 0,
       "generic": 0
@@ -367,7 +499,19 @@
       "reference": 0,
       "generic": 0
     },
+    "CH570": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
     "CH571": {
+      "main": 4,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "CH572": {
       "main": 3,
       "partial": 0,
       "reference": 0,
@@ -375,6 +519,24 @@
     },
     "CH573": {
       "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "CH577": {
+      "main": 1,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "CH578": {
+      "main": 2,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "CH579": {
+      "main": 2,
       "partial": 0,
       "reference": 0,
       "generic": 0
@@ -397,6 +559,30 @@
       "reference": 0,
       "generic": 0
     },
+    "CH584": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "CH585": {
+      "main": 4,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "CH586": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "CH587": {
+      "main": 4,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
     "CH591": {
       "main": 3,
       "partial": 0,
@@ -404,7 +590,19 @@
       "generic": 0
     },
     "CH592": {
-      "main": 2,
+      "main": 4,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "CH595": {
+      "main": 3,
+      "partial": 0,
+      "reference": 0,
+      "generic": 0
+    },
+    "CH596": {
+      "main": 1,
       "partial": 0,
       "reference": 0,
       "generic": 0

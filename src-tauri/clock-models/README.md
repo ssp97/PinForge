@@ -13,18 +13,18 @@ Rust 编译时嵌入 [手工模型](models.json)、[批量生成的模型](gener
 | `npm run clock:check` | 从本地输入重新计算并比对已提交的输出，数据有差异时返回失败 |
 | `npm run clock:check -- --draft=review.json --svd=svd` | 额外保存候选字段、器件匹配、板级观测值和寄存器枚举。草稿文件须为新文件 |
 
-[输入解析器](../../scripts/clock-input.mjs) 读取 [ST MCU XML 与板级 IOC](https://github.com/STMicroelectronics/STM32_open_pin_data) 和 [WCH 芯片、封装与 RCC 枚举](https://github.com/ch32-rs/ch32-data)。`--svd` 可选，仅提取 CMSIS-SVD 明确列出的字段供核对，不展开继承、数组和寄存器簇。板级检查按系列选取实际输出字段，例如 L4 的 PLLR、H7 的 DIVP1，与选用 PLL 的 SYSCLK 记录比对。
+[输入解析器](../../scripts/clock-input.mjs) 读取 [ST MCU XML 与板级 IOC](https://github.com/STMicroelectronics/STM32_open_pin_data) 和 [WCH 芯片、封装与 RCC 枚举](https://github.com/ch32-rs/ch32-data)；未收录的 WCH 补充系列及 CH32 封装变体由 [补充数据](../../scripts/wch-extra-data.mjs) 合并，依据 WCH 官网选型表、CH572/CH578/CH579/CH585/CH587/CH595/CH596/CH543/CH547/CH552/CH558/CH559 等数据手册与 `openwch/schpcb_lib` 的引脚复用标注。`--svd` 可选，仅提取 CMSIS-SVD 明确列出的字段供核对，不展开继承、数组和寄存器簇。板级检查按系列选取实际输出字段，例如 L4 的 PLLR、H7 的 DIVP1，与选用 PLL 的 SYSCLK 记录比对。
 
 非 STM32/WCH 器件由 [`scripts/clock-vendors/`](../../scripts/clock-vendors) 下的厂商模块按器件目录行生成，[`scripts/build-clocks.mjs`](../../scripts/build-clocks.mjs) 中的 `vendorSpecs` 统一加载这些模块并写入 `generated.json`。每个模块导出 `vendor` 与 `resolve(row, ctx)`；`ctx` 提供 `part`、`series`、`maxFreq`、`usb`、`usbHs`、`root`、`cache`、`row`。单厂商可用 `node scripts/clock-vendors/_selftest.mjs <vendor>`（例如 `microchip`、`nxp`）检查图结构、默认值、目标频率和 USB 48 MHz 路径。
 
 更新 [HAL 约束](st-hal.json) 时，传入 `--hal=目录`，目录中的文件名用 `stm32f4xx_hal_rcc.h` 或 `f4.h`。更新 [WCH SDK 参数](wch-sdk.json) 时，传入 `--sdk=目录`，每个仓库放一份同名的系统初始化源码和来源地址，例如 `ch32v307.c` 与 `ch32v307.url`。两份 JSON 都记录了来源。传入目录时会重建对应快照，请准备完整输入。
 
-在 [系列规则](../../scripts/clock-profiles.mjs) 中选择已核对的时钟连接、频率范围、分频值和布局。相同结构与参数会共用一个模型。新增分支后执行构建与检查，核对报告的 `missing`、`boards.review` 和对应系列条目数。请勿直接编辑 `generated.json`。
+在 [系列规则](../../scripts/clock-profiles.mjs) 中选择已核对的时钟连接、频率范围、分频值和布局。相同结构与参数会共用一个模型。新增分支后执行构建与检查，核对报告的 `missing`、`boards.review` 和对应系列条目数。未收录于 `ch32-data` 的 WCH 系列与引脚复用同步维护在 [补充数据](../../scripts/wch-extra-data.mjs)。请勿直接编辑 `generated.json`。
 
 ## 覆盖范围
 
-- **主时钟树** 支持所列晶振、主 PLL（含整数、分数与多 PLL 域）、系统和总线分频、外设选源的计算与求解。STM32MP1/MP2、STM32N6 与 STM32WB0/WL3/WL4 按具体子系统建模，WCH CH32H4、CH32V4x7、CH32X0、CH32X3x5、CH564、CH565/CH569 也已进入可编辑主路径。目录中其余 14 家厂商的 3319 条条目同样全部进入可编辑主路径，`coverage.json` 显示 `main: 6576`、`generic: 2`，后者仍是 `CH645F`、`CH645W`。只展示已建模的外设路径，未包含供电档位与 Flash 等待周期。
-- **部分路径** 只开放部分已知时钟源和设置，用于资料暂不足以补齐主路径的系列。
+- **主时钟树** 支持所列晶振、主 PLL（含整数、分数与多 PLL 域）、系统和总线分频、外设选源的计算与求解。STM32MP1/MP2、STM32N6 与 STM32WB0/WL3/WL4 按具体子系统建模，WCH CH32H4、CH32V4x7、CH32X0、CH32X3x5、CH564（含 CH564C/F）、CH565/CH569，以及 CH570/572/577/578/579、CH584/585/586/587/595/596、E8051 CH54x/55x、CH32M006/007、CH32X035D8U6、CH571R/CH592A/D 等也已进入可编辑主路径。目录中其余 14 家厂商的 3319 条条目同样全部进入可编辑主路径；`coverage.json` 显示 `main: 6659`、`partial: 12`、`generic: 2`，12 条 partial 为 Mini RISC（CH521/522/525/527/531/532），generic 仍是 `CH645F`、`CH645W`。只展示已建模的外设路径，未包含供电档位与 Flash 等待周期。
+- **部分路径** 只开放部分已知时钟源和设置，用于资料暂不足以补齐主路径的系列。当前 12 条为 Mini RISC（CH521/522/525/527/531/532）：内部 RC 或 PLL 倍频系数与 USB 48 MHz 时钟来源缺少寄存器级资料，模型只保留 6 MHz/12 MHz 主频档位；CH32M006/007 的 UART 复用脚、CH531/532 的外部晶振范围等公开资料边界记录在各器件的 `restrictions` 中。
 - **参考路径** 只读展示板级时钟实例并保留来源文件名，不支持编辑和求解。当前 STM32MP1/MP2 已按可编辑主路径建模。
 - **通用试算** 仅用于估算。CH645F、CH645W 可从 [WCH 产品页](https://www.wch.cn/products/CH645.html) 核对主频上限，具体分频规则仍待核对。
 
